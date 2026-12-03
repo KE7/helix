@@ -2,23 +2,26 @@
 
 ## Resume and parallel-batch boundaries
 
-Resume is generation-granular. HELIX saves `.helix/state.json` as soon as a
-candidate joins the frontier, so an accepted candidate survives an interrupt
-even when its generation does not finish. On resume, a candidate counts as
-finished only when the saved frontier lists it (accepted) or it has a record
-under `.helix/attempts/` (rejected). Every other mutation or merge left by the
-interrupt, including one whose evaluation reached `.helix/evaluations/` before
-the state save, is removed with its worktree, lineage entry and evaluation,
-and its generation runs again. HELIX does not resume a partially completed
-proposal batch slot-by-slot. A rejected candidate that
-`evolution.retain_rejected_worktrees` kept is finished too: resume leaves its
-worktree and `helix/<id>` ref in place and never evaluates it again. The random number generator is seeded again for
-each invocation, so a resumed search need not take the same path as an
-uninterrupted run.
+HELIX saves a receipt in `.helix/state.json` for each committed mutation selected
+for validation. Each finished validation stage is saved with its budget charge.
+On resume, HELIX keeps those worktrees and continues at the first unfinished
+stage when the commits, parent scores, minibatch and evaluation context match.
+The evaluation context includes protected evaluator files, dataset IDs and
+configured environment values such as a pinned library snapshot.
 
-`tests/unit/test_resume.py` covers saving state when a run is interrupted,
-resuming when candidate worktrees are missing, and the configuration checks a
-resume performs.
+An interruption before validation receipts are saved, or a mismatch on
+resume, causes HELIX to discard the unfinished attempts and retry the
+generation. The saved frontier tracks accepted candidates, and
+`.helix/attempts/` tracks rejections. An evaluation file alone may have been
+written before a candidate joined the frontier. A rejected candidate that
+`evolution.retain_rejected_worktrees` kept is finished too: resume leaves its
+worktree and `helix/<id>` ref in place and never evaluates it again. HELIX seeds
+the random number generator again on each invocation, so subsequent samples
+can differ from an uninterrupted run.
+
+If you drive HELIX one generation at a time, set the next target to
+`completed_generation + 1` from `.helix/state.json`. While validation is in
+progress, `generation` already identifies the child HELIX is validating.
 
 Evaluation caps are dispatch boundaries rather than cancellation points. For
 an admitted evaluation phase, `U` is the bound on uncached evaluation units
