@@ -31,7 +31,13 @@ from helix.display import (
 )
 from helix.exceptions import ResumeIncompatibleError, print_helix_error
 from helix.lineage import LineageEntry, load_lineage
-from helix.population import EvalResult, FrontierType, ParetoFrontier, Candidate
+from helix.population import (
+    Candidate,
+    EvalResult,
+    FrontierType,
+    ParetoFrontier,
+    with_score_means,
+)
 from helix.state import load_state, save_state
 from helix import timing
 from helix.worktree import export_candidate, remove_worktree
@@ -298,7 +304,15 @@ def _reconstruct_frontier(
             operation="restored",
         )
         candidates[cid] = cand
-        frontier.add(cand, result)
+        # As resume does: state.json's sums and counts win over evaluations/.
+        frontier.add(
+            cand,
+            with_score_means(
+                result,
+                getattr(state, "score_sums", {}),
+                getattr(state, "score_counts", {}),
+            ),
+        )
 
     return frontier, candidates, skipped
 
@@ -897,6 +911,12 @@ def _log_rows(project_root: Path, base_dir: Path) -> list[tuple[str, ...]]:
     evaluations, _ = _load_all_evaluations(base_dir)
     attempts = {r.get("candidate_id"): r for r in _load_attempts(base_dir)}
     state = load_state(project_root)
+    if state is not None:
+        # As resume does: state.json's sums and counts win over evaluations/.
+        evaluations = {
+            cid: with_score_means(result, state.score_sums, state.score_counts)
+            for cid, result in evaluations.items()
+        }
     wins: dict[str, int] = {}
     if state:
         for ids in state.active_frontier.values():

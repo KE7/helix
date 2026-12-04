@@ -60,13 +60,14 @@ def _config(
     max_generations: int,
     seedless: SeedlessConfig | None = None,
     dataset: DatasetConfig | None = None,
+    n_ids: int = 2,
 ) -> HelixConfig:
     return HelixConfig(
         objective="running mean test",
         evaluator=EvaluatorConfig(command="pytest -q"),
         dataset=dataset or DatasetConfig(),
         seedless=seedless
-        or SeedlessConfig(train_path=_write_jsonl(tmp_path / "train.jsonl", 2)),
+        or SeedlessConfig(train_path=_write_jsonl(tmp_path / "train.jsonl", n_ids)),
         evolution=EvolutionConfig(
             max_generations=max_generations,
             max_evaluations=10_000,
@@ -81,15 +82,20 @@ def _config(
 
 
 class _Scripted:
-    """Evaluator whose scores come from per-(candidate, split) queues.
+    """Evaluator whose scores come from per-(candidate, HELIX_SPLIT) queues.
 
-    ``scores[(cid, split)]`` is a list of per-call scores; each call pops the
-    next one and gives it to every requested id.  The last value repeats.
+    Keyed on the split the evaluator actually receives, as a real evaluator
+    that loads data by ``HELIX_SPLIT`` would be.  With no validation set,
+    validation calls receive ``train`` too, so they draw from the same queue
+    as parent re-scores.  ``scores[(cid, split)]`` is a list of per-call
+    scores; each call takes the next one and gives it to every requested id.
+    The last value repeats.  ``log`` records ``(cid, split, ids)`` per call.
     """
 
     def __init__(self, scores: dict[tuple[str, str], list[float]]) -> None:
         self.scores = scores
         self.calls: dict[tuple[str, str], int] = defaultdict(int)
+        self.log: list[tuple[str, str, list[str]]] = []
 
     def __call__(
         self,
@@ -99,11 +105,13 @@ class _Scripted:
         instance_ids: list[str] | None = None,
         **kwargs: Any,
     ) -> EvalResult:
+        split = kwargs.get("helix_split") or split  # the HELIX_SPLIT it gets
         key = (candidate.id if candidate.id == SEED else "child", split)
         queue = self.scores[key]
         value = queue[min(self.calls[key], len(queue) - 1)]
         self.calls[key] += 1
         ids = instance_ids if instance_ids is not None else ["0"]
+        self.log.append((candidate.id, split, list(ids)))
         return EvalResult(
             candidate_id=candidate.id,
             scores={"success": value},
@@ -151,10 +159,10 @@ def test_parent_picked_twice_averages_its_rescored_ids(
     """Validation 0.7, then fresh re-scores 0.3 and 0.5: the mean is 0.5 over 3."""
     # Every child scores 0 on its minibatch, so it is rejected and the seed
     # stays the only frontier candidate: it is the parent in both generations.
+    # Validation and re-scores all receive HELIX_SPLIT=train, in that order.
     mocks["run_evaluator"].side_effect = _Scripted(
         {
-            (SEED, "val"): [0.7],
-            (SEED, "train"): [0.3, 0.5],
+            (SEED, "train"): [0.7, 0.3, 0.5],
             ("child", "train"): [0.0],
         }
     )
@@ -171,7 +179,12 @@ def test_parent_picked_twice_averages_its_rescored_ids(
     saved = json.loads((tmp_path / ".helix" / "evaluations" / f"{SEED}.json").read_text())
     assert saved["scores"]["success"] == pytest.approx(0.5)
 
-    # Both read-only views show how many samples each score averages.
+    # Both read-only views show how many samples each score averages, and
+    # take the scores from state.json's sums, as resume does: imitate a crash
+    # that left evaluations/ one fold behind.
+    eval_path = tmp_path / ".helix" / "evaluations" / f"{SEED}.json"
+    saved["instance_scores"] = {"0": 0.7, "1": 0.7}
+    eval_path.write_text(json.dumps(saved))
     runner = CliRunner()
     frontier_out = runner.invoke(cli, ["frontier", "--dir", str(tmp_path)])
     assert frontier_out.exit_code == 0, frontier_out.output
@@ -180,6 +193,7 @@ def test_parent_picked_twice_averages_its_rescored_ids(
     log_out = runner.invoke(cli, ["log", "--dir", str(tmp_path)], terminal_width=200)
     assert log_out.exit_code == 0, log_out.output
     assert "samples/id 3" in log_out.output
+    assert "0.500" in log_out.output and "0.700" not in log_out.output
 
 
 def test_format_sample_counts() -> None:
@@ -240,8 +254,7 @@ def test_dataset_train_size_alone_averages(tmp_path: Path, mocks: dict[str, Any]
     assert _validation_is_training_set(config)
     mocks["run_evaluator"].side_effect = _Scripted(
         {
-            (SEED, "val"): [0.7],
-            (SEED, "train"): [0.3, 0.5],
+            (SEED, "train"): [0.7, 0.3, 0.5],
             ("child", "train"): [0.0],
         }
     )
@@ -262,10 +275,8 @@ def test_gate_compares_child_with_fresh_parent_scores(
     """
     mocks["run_evaluator"].side_effect = _Scripted(
         {
-            (SEED, "val"): [0.9],
-            (SEED, "train"): [0.3],
+            (SEED, "train"): [0.9, 0.3],
             ("child", "train"): [0.5],
-            ("child", "val"): [0.5],
         }
     )
     result = run_evolution(_config(tmp_path, max_generations=1), tmp_path, tmp_path / ".helix")
@@ -284,8 +295,7 @@ def test_counts_survive_save_load_and_resume(
     """A resumed run keeps folding on top of the saved sums and counts."""
     scripted = _Scripted(
         {
-            (SEED, "val"): [0.7],
-            (SEED, "train"): [0.3, 0.5],
+            (SEED, "train"): [0.7, 0.3, 0.5],
             ("child", "train"): [0.0],
         }
     )
@@ -313,3 +323,63 @@ def test_counts_survive_save_load_and_resume(
     assert state.score_sums[SEED] == pytest.approx({"0": 1.5, "1": 1.5})
     assert result.instance_scores[SEED] == pytest.approx({"0": 0.5, "1": 0.5})
     assert _saved_eval(tmp_path, SEED) == pytest.approx({"0": 0.5, "1": 0.5})
+
+
+@pytest.mark.parametrize("validation_set", [False, True])
+def test_validation_calls_get_the_split_of_the_data_they_score(
+    tmp_path: Path, mocks: dict[str, Any], validation_set: bool
+) -> None:
+    """With no validation set, validation runs on training ids, so the
+    evaluator must get ``HELIX_SPLIT=train`` for it; with one, ``val``.
+
+    4 ids and minibatches of 2: a 4-id call is a validation call (the seed's
+    and the accepted child's), a 2-id call a minibatch.
+    """
+    train = _write_jsonl(tmp_path / "train.jsonl", 4)
+    seedless = (
+        SeedlessConfig(train_path=train, val_path=_write_jsonl(tmp_path / "val.jsonl", 4))
+        if validation_set
+        else SeedlessConfig(train_path=train)
+    )
+    config = _config(tmp_path, max_generations=1, seedless=seedless)
+    scripted = _Scripted(
+        {
+            (SEED, "train"): [0.3],
+            (SEED, "val"): [0.3],
+            ("child", "train"): [0.9],
+            ("child", "val"): [0.9],
+        }
+    )
+    mocks["run_evaluator"].side_effect = scripted
+    result = run_evolution(config, tmp_path, tmp_path / ".helix")
+
+    assert "g1-s1" in result.instance_scores, "child should clear the gate"
+    validation = [(cid, split) for cid, split, ids in scripted.log if len(ids) == 4]
+    minibatch = {split for _, split, ids in scripted.log if len(ids) == 2}
+    expected = "val" if validation_set else "train"
+    assert validation == [(SEED, expected), ("g1-s1", expected)]
+    assert minibatch == {"train"}
+
+
+def test_run_evaluator_sends_helix_split_and_keeps_the_internal_label(
+    mocker: Any, tmp_path: Path
+) -> None:
+    """The evaluator gets ``helix_split``; ``split`` stays the label that
+    timing spans and traces record (``helix ui`` tells validation time from
+    gate time by it)."""
+    from helix import executor
+
+    received: list[str] = []
+
+    def _eval(candidate: Candidate, split: str, ids: list[str] | None) -> EvalResult:
+        received.append(split)
+        return EvalResult(candidate_id=candidate.id, scores={}, asi={}, instance_scores={})
+
+    mocker.patch.object(executor, "_EVALUATOR_OVERRIDE", _eval)
+    traced = mocker.patch.object(executor.TRACE, "emit")
+    config = _config(tmp_path, max_generations=1)
+    executor.run_evaluator(
+        _cand(SEED, tmp_path), config, split="val", instance_ids=["0"], helix_split="train"
+    )
+    assert received == ["train"]
+    assert {c.kwargs.get("split") for c in traced.call_args_list} == {"val"}

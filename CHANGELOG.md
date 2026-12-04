@@ -22,13 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   frontier candidate's per-id scores are now the mean of its validation score
   and every fresh re-score it got when picked as a parent. A candidate that
   passed a noisy evaluator once by luck no longer keeps its frontier spot on
-  that one measurement. The acceptance gate is unchanged. `helix frontier`
-  and `helix log` show how many samples each score averages. Runs with a
+  that one measurement. The mutation minibatch gate still compares a child
+  with its parent's fresh scores; the merge subsample gate and the
+  `val_stage_size` gate now compare with the averaged parent scores. Validation
+  calls in this mode get `HELIX_SPLIT=train` (they score training examples),
+  so an evaluator that chose data by `HELIX_SPLIT=val` with `[seedless]` and no
+  `val_path` now loads the training examples it is scored on. Averaging
+  assumes an id's score does not depend on the other ids in the batch.
+  `helix frontier` and `helix log` show how many samples each score averages. Runs with a
   validation set are unchanged, even where training and validation ids
   coincide. See
   [Noisy evaluators](https://ke7.github.io/helix/concepts/how-it-works.html#noisy-evaluators).
 - `.helix/state.json` is now schema version 4 (adds `score_sums` and
-  `score_counts`). Older state files load and resume as before.
+  `score_counts`). Older state files load and resume as before, except
+  `[dataset] train_size`-only runs (see the BREAKING entry above).
 
 ## [0.4.0] - 2026-11-23
 

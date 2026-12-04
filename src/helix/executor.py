@@ -201,6 +201,7 @@ def run_evaluator(
     split: str = "val",
     instance_ids: list[str] | None = None,
     evaluation_phase: str | None = None,
+    helix_split: str | None = None,
 ) -> EvalResult:
     """Run the evaluator for a single candidate.
 
@@ -215,6 +216,10 @@ def run_evaluator(
             instance_scores. None → evaluate the whole split.
         evaluation_phase: Optional lifecycle hint for evaluators that need
             to defer non-score side effects during a staged validation call.
+        helix_split: The ``HELIX_SPLIT`` the evaluator gets, when it differs
+            from *split*: with no validation set, validation (*split*
+            ``"val"``, as timing and traces record it) scores training ids,
+            so the evaluator gets ``"train"``.  None means *split*.
 
     Returns:
         EvalResult with scores and instance_scores.
@@ -235,7 +240,9 @@ def run_evaluator(
     # installed (see ``_EVALUATOR_OVERRIDE`` at module top), skip subprocess
     # and run the override directly.  Production code paths never set this.
     if _EVALUATOR_OVERRIDE is not None:
-        _override_result = _EVALUATOR_OVERRIDE(candidate, split, instance_ids)
+        _override_result = _EVALUATOR_OVERRIDE(
+            candidate, helix_split or split, instance_ids
+        )
         TRACE.emit(
             EventType.EVAL_END,
             candidate_id=candidate.id,
@@ -256,7 +263,7 @@ def run_evaluator(
 
     # Run main evaluation command
     env = _scrub_environment(
-        split,
+        helix_split or split,
         instance_ids=instance_ids,
         passthrough_env=config.passthrough_env,
         fixed_env=config.env,

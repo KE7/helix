@@ -47,7 +47,9 @@ groups nothing.
 Your evaluator remains the source of truth for the examples themselves.
 During evolution HELIX sets `HELIX_SPLIT` (`train` or `val`)
 so evaluator-owned datasets can switch behavior by phase, mirroring GEPA's
-`trainset` / `valset` duality.
+`trainset` / `valset` duality. `HELIX_SPLIT` names the data being scored:
+with no validation set, validation runs on the training ids, so validation
+calls get `HELIX_SPLIT=train` too.
 
 When `evolution.val_stage_size` is positive and validation ids exist (from `dataset.val_size` or the `[seedless]` paths), accepted mutation proposals first evaluate the deterministic first-N validation ids, then evaluate only the remaining ids and compose the per-id results. This is valid only when each per-id score and objective is independent of the requested id set; do not enable it for batch-relative metrics, cross-example normalization, shared warm-up, or objectives derived from an aggregate metric. Stage-only results are never added to the frontier; HELIX persists only the composed full-val result for Pareto ranking and resume stability. An evaluator may treat `HELIX_EVALUATION_PHASE=val_stage` as a score-only call and defer feedback or other non-score side effects until the promoted tail/full call.
 
