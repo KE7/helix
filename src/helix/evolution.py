@@ -3799,9 +3799,11 @@ def _run_evolution_impl(
             if _gen_skip_records:
                 _save_skip_record(base_dir, generation=gen, records=_gen_skip_records)
             for _g in _selected:
-                parent, parent_result, ids, _ = _g.proposal.presample_ctx
+                parent, _, ids, _ = _g.proposal.presample_ctx
                 child_sha = _worktree_head(Path(_g.child.worktree_path))
-                parent_hash = _validation_parent_hash(parent, parent_result)
+                # Hash the parent's scores as the frontier holds them now, which
+                # is what resume rebuilds and compares, not the planning snapshot.
+                parent_hash = _validation_parent_hash(parent, frontier.get_result(parent.id))
                 if child_sha is None or parent_hash is None:
                     continue
                 sample = {"ids": ids, "parent_scores": _g.judgement.before,
