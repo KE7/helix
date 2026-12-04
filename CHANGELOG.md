@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- `helix resume` no longer throws away a child that passed its minibatch gate
+  and was in validation when the run stopped. It continues that child at its
+  first unfinished validation stage and reuses the stages that finished, as
+  long as the commits, scores, evaluator files and `[env]` values still
+  match (`passthrough_env` values may change). Otherwise the
+  generation runs again, as before. `.helix/state.json` has a new
+  `completed_generation` field: the last generation whose child finished
+  validation.
+
 ## [0.4.0] - 2026-11-23
 
 ### Added
