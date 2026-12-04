@@ -155,6 +155,20 @@ def _config_hash(config: HelixConfig) -> str:
     return hashlib.sha256(data.encode()).hexdigest()[:16]
 
 
+def _validation_is_training_set(config: HelixConfig) -> bool:
+    """True when no validation set is given, so validation uses the training ids.
+
+    GEPA parity: ``optimize_anything`` (``gepa/api.py``) does
+    ``val_loader = ensure_loader(valset) if valset is not None else
+    train_loader``.  In HELIX the validation set is given by
+    ``dataset.val_size`` or ``seedless.val_path``; with neither, and some
+    training ids, the training set is the validation set.
+    """
+    if config.dataset.val_size or config.seedless.val_path is not None:
+        return False
+    return config.seedless.train_path is not None or bool(config.dataset.train_size)
+
+
 def _resume_semantics(config: HelixConfig) -> dict[str, Any]:
     """Return config fields that define resume-compatible optimization semantics.
 
@@ -251,7 +265,17 @@ def _resume_semantics(config: HelixConfig) -> dict[str, Any]:
     }
     if not config.agent.web_access:
         semantics["agent"] = {"web_access": False}
+    if _dataset_size_validates_on_train(config):
+        # Through HELIX 0.4.0, ``train_size`` alone validated with one no-example call,
+        # so a state saved then has scores that mean something else.  Present
+        # only in this case, so every other saved state still resumes.
+        semantics["validation"] = "train_ids"
     return semantics
+
+
+def _dataset_size_validates_on_train(config: HelixConfig) -> bool:
+    """True for ``[dataset] train_size`` with no validation set or train_path."""
+    return _validation_is_training_set(config) and config.seedless.train_path is None
 
 
 _DIFF_VALUE_PREVIEW_CHARS = 80
@@ -341,6 +365,21 @@ def _validate_resume_semantics(state: EvolutionState, config: HelixConfig) -> No
                 "Finish the run with HELIX 0.2.x, or export what you want to "
                 "keep (`helix best --export PATH`), run `helix clean` and "
                 "start a fresh run."
+            ),
+        )
+
+    if "validation" in current and "validation" not in state.resume_semantics:
+        raise ResumeIncompatibleError(
+            "This run sets dataset.train_size without val_size and was saved "
+            "by a HELIX that validated it with a single no-example call; this "
+            "version validates on the training ids, so the saved scores "
+            "cannot be compared with new ones.",
+            operation="resume",
+            phase="validate_resume_semantics",
+            suggestion=(
+                "Finish the run with the HELIX version that started it, or "
+                "export what you want to keep (`helix best --export PATH`), "
+                "run `helix clean` and start a fresh run."
             ),
         )
 
@@ -2057,6 +2096,14 @@ def _run_evolution_impl(
         and config.dataset.val_size > 0
     ):
         val_loader = _RangeDataLoader(config.dataset.val_size)
+    # GEPA parity: with no validation set, validation uses the training set.
+    # GEPA's ``optimize_anything`` (``gepa/api.py``) does
+    # ``val_loader = ensure_loader(valset) if valset is not None else
+    # train_loader``.  ``[seedless]`` with no ``val_path`` already reuses the
+    # ``train_path`` loader above; this covers ``dataset.train_size`` with no
+    # ``val_size``, which used to fall back to one no-example validation call.
+    if val_loader is None and _validation_is_training_set(config):
+        val_loader = train_loader
     use_minibatch_gate = train_loader is not None
     # Keep every rejected candidate's worktree instead of removing it.
     retain_rejected = config.evolution.retain_rejected_worktrees
@@ -2358,8 +2405,8 @@ def _run_evolution_impl(
         # evaluator scores the seed on the complete val split.
         # GEPA parity: when val_size is set we route through
         # ``_cached_evaluate_batch`` — the per-example cache consumer mirrors
-        # GEPA's ``cached_evaluate_full`` in ``core/state.py``.  When val_size
-        # is None (single-task/no-example mode, e.g. circle_packing) we
+        # GEPA's ``cached_evaluate_full`` in ``core/state.py``.  With no
+        # validation or training ids (single-task/no-example mode) we
         # cannot key the cache by example id, so we fall back to one evaluator
         # call (counted as one uncached metric call).
         # Pre-refresh on the single-task branch (no example ids): the protected

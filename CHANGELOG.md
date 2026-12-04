@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **BREAKING:** `[dataset] train_size` without `val_size` now validates on the
+  training ids `"0"` to `"train_size-1"`, as GEPA does when no `valset` is
+  given. Before, HELIX ran a single validation call with no ids. A config that
+  sets only `train_size` now scores every candidate on all training ids, so
+  validation costs `train_size` evaluations instead of 1; to keep a separate
+  validation set, set `val_size`. A run like that started with HELIX 0.4.0
+  or earlier can't be resumed; finish it with the version that started it,
+  or start a fresh run. Configs that set both, and every bundled example, are
+  unaffected.
+
 ## [0.4.0] - 2026-11-23
 
 ### Added

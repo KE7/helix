@@ -198,6 +198,10 @@ def test_dataset_sizes(tmp_path: Path) -> None:
                 dataset={"train_size": 4}),
         tmp_path,
     ) == {"train": 4, "val": None}
+    # No validation set: validation uses the training ids (GEPA's valset=None).
+    assert dataset_sizes(_config(dataset={"train_size": 5}), tmp_path) == {
+        "train": 5, "val": 5,
+    }
     assert dataset_sizes(_config(seedless={"train_path": "missing"}), tmp_path) == {
         "train": None, "val": None,
     }

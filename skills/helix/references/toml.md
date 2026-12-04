@@ -95,7 +95,8 @@ val_size = 100
 HELIX does not own train/val files here. It only needs cardinality: the ids are
 `"0"` to `"train_size-1"` and `"0"` to `"val_size-1"`. For each evaluation,
 HELIX writes a JSON `list[str]` to `helix_batch.json`; the evaluator loads its
-own dataset and filters by those ids.
+own dataset and filters by those ids. Without `val_size`, validation uses the
+training ids, as GEPA does with no `valset`.
 
 Single-task mode: leave `[dataset]` sizes and `[seedless]` paths unset.
 

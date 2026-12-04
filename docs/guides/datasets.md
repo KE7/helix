@@ -19,8 +19,9 @@ HELIX takes the train and validation instance ids from one of two TOML sections:
 Where each split's ids come from, when more than one key is set:
 
 - Train ids: `seedless.train_path` if set, otherwise `dataset.train_size`.
-- Validation ids: `dataset.val_size` if set, otherwise `seedless.val_path`,
-  otherwise `seedless.train_path` (validation then reuses the train ids).
+- Validation ids: `dataset.val_size` if set, otherwise `seedless.val_path`.
+  With neither, validation uses the training ids, as GEPA does when no
+  `valset` is given: `train_size = 200` alone validates on `"0"` to `"199"`.
 
 ### Grouped ids for stratified sampling
 
