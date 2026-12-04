@@ -344,14 +344,14 @@ def dataset_sizes(config: HelixConfig, project_root: Path) -> dict[str, int | No
     train = _count_ids(seedless.train_path, project_root)
     if train is None and dataset.train_size:
         train = dataset.train_size
-    # evolution.py:1286-1291: dataset.val_size wins, then the val_path loader,
-    # which falls back to the train_path loader only when val_path is unset.
+    # evolution.py: dataset.val_size wins, then the val_path loader; with
+    # neither, validation uses the training ids (GEPA's valset=None).
     if dataset.val_size:
         val: int | None = dataset.val_size
     elif seedless.val_path is not None:
         val = _count_ids(seedless.val_path, project_root)
     else:
-        val = _count_ids(seedless.train_path, project_root)
+        val = train
     return {"train": train, "val": val}
 
 

@@ -6,7 +6,7 @@ The evaluator is the one piece of code you write for HELIX. HELIX runs it in eac
     - Print exactly **one** line that starts with `HELIX_RESULT=`, followed by a JSON list with one entry per example, in the order of `helix_batch.json`. Each entry is a score or a `[score, side_info]` pair.
     - **Higher is better.** Scores must be finite numbers (no `NaN`, no booleans). They need not lie in [0, 1], but `perfect_score_threshold` and `stop_at_score`, if you set them, use the same scale (see [Configuration](../guides/configuration.md)).
     - A non-zero exit code or a missing `HELIX_RESULT=` line marks the evaluation as failed; its stdout and stderr go to the next mutation as debug context.
-    - HELIX writes the ids to evaluate into `helix_batch.json` in the working directory and sets `HELIX_SPLIT` to `train` or `val`. You own the dataset: map each id to an example the same way every time.
+    - HELIX writes the ids to evaluate into `helix_batch.json` in the working directory and sets `HELIX_SPLIT` to `train` or `val` (with no validation set, validation scores the training ids and gets `train`). You own the dataset: map each id to an example the same way every time.
     - The evaluator runs with a scrubbed environment and no shell. List API keys and other variables it needs in `passthrough_env`.
 
 ## A single task

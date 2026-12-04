@@ -80,6 +80,8 @@ from helix.population import (
     EvalResult,
     HelixResult,
     ParetoFrontier,
+    with_instance_scores,
+    with_score_means,
 )
 from helix.sibling_history import append_child, render_history
 from helix.sandbox import (
@@ -153,6 +155,37 @@ def degrades(new_result: EvalResult, baseline: EvalResult, threshold: float) -> 
 def _config_hash(config: HelixConfig) -> str:
     data = config.model_dump_json()
     return hashlib.sha256(data.encode()).hexdigest()[:16]
+
+
+def _validation_is_training_set(config: HelixConfig) -> bool:
+    """True when no validation set is given, so validation uses the training ids.
+
+    GEPA parity: ``optimize_anything`` (``gepa/api.py``) does
+    ``val_loader = ensure_loader(valset) if valset is not None else
+    train_loader``.  In HELIX the validation set is given by
+    ``dataset.val_size`` or ``seedless.val_path``; with neither, and some
+    training ids, the training set is the validation set.
+    """
+    # ``val_size = 0`` counts as given: zero sizes are the explicit
+    # no-example marker, so it keeps its single no-example validation call.
+    if config.dataset.val_size is not None or config.seedless.val_path is not None:
+        return False
+    return config.seedless.train_path is not None or bool(config.dataset.train_size)
+
+
+def _evaluator_split(config: HelixConfig, split: str) -> str:
+    """The ``HELIX_SPLIT`` an evaluator call receives for HELIX's *split*.
+
+    With no validation set, validation runs on the training ids, so the
+    evaluator must load training examples: it gets ``train`` for validation
+    calls too.  HELIX keeps its own ``val`` label for caches, budget sources
+    and timing.  Evaluators that choose data by ``HELIX_SPLIT`` (the
+    getting-started example, ``eterna100``) would otherwise score unrelated
+    validation examples under training ids, or fail with no validation data.
+    """
+    if split == "val" and _validation_is_training_set(config):
+        return "train"
+    return split
 
 
 def _resume_semantics(config: HelixConfig) -> dict[str, Any]:
@@ -251,7 +284,19 @@ def _resume_semantics(config: HelixConfig) -> dict[str, Any]:
     }
     if not config.agent.web_access:
         semantics["agent"] = {"web_access": False}
+    if _validation_is_training_set(config):
+        # Validation runs on the training ids and parent re-scores are
+        # averaged into frontier scores, so adding or removing a validation
+        # set mid-run would reinterpret saved scores.  Present only in this
+        # mode; ``_validate_resume_semantics`` says which older states
+        # without it still resume.
+        semantics["validation"] = "train_ids"
     return semantics
+
+
+def _dataset_size_validates_on_train(config: HelixConfig) -> bool:
+    """True for ``[dataset] train_size`` with no validation set or train_path."""
+    return _validation_is_training_set(config) and config.seedless.train_path is None
 
 
 _DIFF_VALUE_PREVIEW_CHARS = 80
@@ -324,6 +369,29 @@ def _validate_resume_semantics(state: EvolutionState, config: HelixConfig) -> No
             phase="validate_resume_semantics",
             suggestion=_RESUME_REMEDIATION_SUGGESTION,
         )
+
+    if "validation" in current and "validation" not in state.resume_semantics:
+        if _dataset_size_validates_on_train(config):
+            # Through HELIX 0.4.0, ``train_size`` alone validated with one
+            # no-example call, so the saved scores mean something else.
+            # Checked before the legacy early return below, so a state with
+            # no resume_semantics at all is rejected too.
+            raise ResumeIncompatibleError(
+                "This run sets dataset.train_size without val_size and was saved "
+                "by a HELIX that validated it with a single no-example call; this "
+                "version validates on the training ids, so the saved scores "
+                "cannot be compared with new ones.",
+                operation="resume",
+                phase="validate_resume_semantics",
+                suggestion=(
+                    "Finish the run with the HELIX version that started it, or "
+                    "export what you want to keep (`helix best --export PATH`), "
+                    "run `helix clean` and start a fresh run."
+                ),
+            )
+        # ``[seedless]`` with no ``val_path`` already validated on the
+        # training ids before the pin existed, so such a state still resumes.
+        current = {k: v for k, v in current.items() if k != "validation"}
 
     if not state.resume_semantics:
         return
@@ -634,6 +702,8 @@ def _reconcile_incomplete_attempts_on_resume(
     for candidate_id in incomplete_ids:
         (base_dir / "evaluations" / f"{candidate_id}.json").unlink(missing_ok=True)
         state.instance_scores.pop(candidate_id, None)
+        state.score_sums.pop(candidate_id, None)
+        state.score_counts.pop(candidate_id, None)
     state.frontier = [cid for cid in state.frontier if cid not in incomplete_ids]
     state.active_frontier = {
         objective: [cid for cid in ids if cid not in incomplete_ids]
@@ -1070,7 +1140,12 @@ def _cached_eval(
     def _run() -> EvalResult:
         with _worktree_lock(candidate.worktree_path):
             _write_helix_batch(candidate.worktree_path, ["0"])
-            return run_evaluator(candidate, config, split=split)
+            return run_evaluator(
+                candidate,
+                config,
+                split=split,
+                helix_split=_evaluator_split(config, split),
+            )
 
     if cache is None:
         return _run(), False
@@ -1127,6 +1202,7 @@ def _cached_evaluate_batch(
                 candidate,
                 config,
                 split=split,
+                helix_split=_evaluator_split(config, split),
                 instance_ids=example_ids,
                 evaluation_phase=evaluation_phase,
             )
@@ -1175,6 +1251,7 @@ def _cached_evaluate_batch(
                 candidate,
                 config,
                 split=split,
+                helix_split=_evaluator_split(config, split),
                 instance_ids=batch,
                 evaluation_phase=evaluation_phase,
             )
@@ -1361,6 +1438,69 @@ def _stage_val_example_ids(
     if stage_size is None or stage_size <= 0:
         return []
     return full_example_ids[: min(stage_size, len(full_example_ids))]
+
+
+def _fold_parent_rescores(
+    state: EvolutionState,
+    frontier: ParetoFrontier,
+    rescores: Iterable[EvalResult],
+    val_ids: frozenset[str],
+) -> list[EvalResult]:
+    """Average each parent's fresh minibatch scores into its frontier scores.
+
+    HELIX departs from GEPA here.  GEPA measures each program's validation
+    scores once (``GEPAState.update_state_with_new_program``) and ranks on
+    them for the rest of the run.  In a noisy simulator a fragile policy that
+    passed an id once by luck then keeps its frontier spot; this was seen
+    while writing the RHO paper.  Every parent pick already re-scores the
+    parent on fresh evaluator runs (the cache is bypassed, as in GEPA's
+    ``ReflectiveMutationProposer.propose``), so when the training set is the
+    validation set those runs are more samples of the scores the frontier
+    ranks on.  Each one is folded in as a plain running mean per
+    (candidate, id); the validation measurement is sample one.  Pareto
+    selection re-picks the best-looking candidates most, so lucky scores are
+    corrected where they matter.
+
+    Called once per generation, after the proposal workers finish and before
+    any gate, so the workers never see a score change and a resume finds one
+    consistent set of scores.  The acceptance gate is untouched: it compares
+    a child with these same fresh parent scores, never with the means.
+
+    *val_ids* is every validation id when no validation set is given
+    (``_validation_is_training_set``), else empty, which makes this a no-op:
+    with a validation set nothing is averaged, even where training and
+    validation ids coincide, since they may name different examples.
+    Returns the updated results, which the caller persists.
+    """
+    updated: dict[str, EvalResult] = {}
+    if not val_ids:
+        return []
+    for fresh in rescores:
+        cid = fresh.candidate_id
+        current = updated.get(cid) or frontier.get_result(cid)
+        if current is None:
+            continue
+        ids = [
+            eid for eid in fresh.instance_scores
+            if eid in val_ids and eid in current.instance_scores
+        ]
+        if not ids:
+            continue
+        sums = state.score_sums.setdefault(cid, {})
+        counts = state.score_counts.setdefault(cid, {})
+        scores = dict(current.instance_scores)
+        for eid in ids:
+            if eid not in counts:
+                sums[eid] = float(current.instance_scores[eid])
+                counts[eid] = 1
+            sums[eid] += float(fresh.instance_scores[eid])
+            counts[eid] += 1
+            scores[eid] = sums[eid] / counts[eid]
+        updated[cid] = with_instance_scores(current, scores)
+    for result in updated.values():
+        frontier.update_scores(result)
+        state.instance_scores[result.candidate_id] = result.instance_scores
+    return list(updated.values())
 
 
 def _scores_for_example_ids(result: EvalResult, example_ids: list[str]) -> list[float]:
@@ -2057,6 +2197,14 @@ def _run_evolution_impl(
         and config.dataset.val_size > 0
     ):
         val_loader = _RangeDataLoader(config.dataset.val_size)
+    # GEPA parity: with no validation set, validation uses the training set.
+    # GEPA's ``optimize_anything`` (``gepa/api.py``) does
+    # ``val_loader = ensure_loader(valset) if valset is not None else
+    # train_loader``.  ``[seedless]`` with no ``val_path`` already reuses the
+    # ``train_path`` loader above; this covers ``dataset.train_size`` with no
+    # ``val_size``, which used to fall back to one no-example validation call.
+    if val_loader is None and _validation_is_training_set(config):
+        val_loader = train_loader
     use_minibatch_gate = train_loader is not None
     # Keep every rejected candidate's worktree instead of removing it.
     retain_rejected = config.evolution.retain_rejected_worktrees
@@ -2165,6 +2313,14 @@ def _run_evolution_impl(
     _full_eval_policy = FullEvaluationPolicy()
     full_val_example_ids = _full_val_example_ids(config, val_loader)
     stage_val_example_ids = _stage_val_example_ids(config, full_val_example_ids)
+    # Parent re-scores are averaged into frontier scores only when the
+    # validation set is the training set (no validation set given, as in
+    # GEPA); see ``_fold_parent_rescores``.
+    rescored_val_ids = (
+        frozenset(full_val_example_ids)
+        if use_minibatch_gate and _validation_is_training_set(config)
+        else frozenset[str]()
+    )
 
     # ------------------------------------------------------------------
     # State: load (resume) or initialise (fresh run)
@@ -2279,7 +2435,10 @@ def _run_evolution_impl(
                     operation="restored",
                 )
                 candidates[cid] = cand
-                frontier.add(cand, result)
+                frontier.add(
+                    cand,
+                    with_score_means(result, state.score_sums, state.score_counts),
+                )
         _sync_frontier_state()
 
     # ------------------------------------------------------------------
@@ -2358,8 +2517,8 @@ def _run_evolution_impl(
         # evaluator scores the seed on the complete val split.
         # GEPA parity: when val_size is set we route through
         # ``_cached_evaluate_batch`` — the per-example cache consumer mirrors
-        # GEPA's ``cached_evaluate_full`` in ``core/state.py``.  When val_size
-        # is None (single-task/no-example mode, e.g. circle_packing) we
+        # GEPA's ``cached_evaluate_full`` in ``core/state.py``.  With no
+        # validation or training ids (single-task/no-example mode) we
         # cannot key the cache by example id, so we fall back to one evaluator
         # call (counted as one uncached metric call).
         # Pre-refresh on the single-task branch (no example ids): the protected
@@ -2905,6 +3064,17 @@ def _run_evolution_impl(
                             b_score = sum(
                                 erb.instance_scores[k] for k in merge_subsample_ids
                             )
+                            # Departs from GEPA when no validation set is given:
+                            # era/erb are the parents' frontier results, which
+                            # then hold running means of their validation
+                            # score and fresh re-scores
+                            # (``_fold_parent_rescores``), while the merged
+                            # candidate's score is one fresh sample.  GEPA
+                            # compares with each parent's single validation
+                            # measurement.  Acceptable because the mean is the
+                            # better estimate of the parent: a parent whose
+                            # one lucky score has averaged down no longer sets
+                            # a bar the merge can only clear by luck too.
                             required_score = max(a_score, b_score)
 
                             # GEPA parity: iterate the subsample list (not the dict) so the
@@ -3173,6 +3343,32 @@ def _run_evolution_impl(
                         ),
                     )
             live.update(mutations_attempted=mutations_attempted)
+
+            # ---- Step 2b: Fold parent re-scores into frontier scores ----
+            # Departs from GEPA; see ``_fold_parent_rescores``.  Runs here, in
+            # sampling order, after every worker has finished and before any
+            # gate, so it is the one point where frontier scores change
+            # outside an accept.  The gates below still compare each child
+            # with ``wr.parent_eval_result``, the fresh scores, not the means.
+            # state.json is saved first: on resume its sums and counts win
+            # over evaluations/, so a crash between the two writes is safe.
+            _folded = _fold_parent_rescores(
+                state,
+                frontier,
+                (
+                    wr.parent_eval_result
+                    for wr in worker_results
+                    if wr is not None
+                    and wr.presample_ctx[2] is not None
+                    and wr.parent_eval_result is not None
+                ),
+                rescored_val_ids,
+            )
+            if _folded:
+                _sync_frontier_state()
+                _save_state(state)
+                for _res in _folded:
+                    _save_evaluation(base_dir, _res)
 
             # ---- Step 3: Sequential acceptance (sampling order) ----
             # Read worker results in pre-sampling order.  Budget mutations, lineage
@@ -3484,7 +3680,13 @@ def _run_evolution_impl(
                 _parent, _parent_frontier_result, _subsample_ids, _new_id = wr.presample_ctx
 
                 # --- Staged val gate ------------------------------------------
-                # UNCHANGED from previous architecture — runs sequentially after gating.
+                # Runs sequentially after gating.  ``_parent_frontier_result`` is
+                # the parent's frontier result as planned for this generation,
+                # so with no validation set it holds the means of earlier
+                # generations' folds (not this generation's: the fold replaces
+                # the frontier entry and leaves this snapshot alone).  Like the
+                # merge gate, the child's fresh stage scores are then compared
+                # with averaged parent scores, the better estimate.
                 use_val_stage_gate = _has_example_scores(
                     _parent_frontier_result, stage_val_example_ids
                 )
@@ -3807,7 +4009,7 @@ def _run_evolution_impl(
     # ------------------------------------------------------------------
     # Permanent summary after the live display disappears
     render_budget(state.budget, config.evolution)
-    render_frontier_table(frontier, frontier._results)
+    render_frontier_table(frontier, frontier.results, state.score_counts)
 
     best = frontier.best()
 

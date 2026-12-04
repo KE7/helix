@@ -440,6 +440,8 @@ def test_state_json_keys_when_val_stage_disabled(tmp_path: Path) -> None:
         "frontier_type",
         "resume_semantics",
         "sibling_history",
+        "score_sums",
+        "score_counts",
     }
     assert set(raw.keys()) == expected_keys, (
         f"state.json keys diverged from schema_version={SCHEMA_VERSION} "

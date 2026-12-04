@@ -8,12 +8,12 @@
 | `helix sandbox status [BACKEND]` | Show sandbox login status for one backend or all supported backends |
 | `helix sandbox logout BACKEND` | Log out a backend from its persistent Docker auth volume |
 | `helix evolve` | Run the evolutionary loop |
-| `helix frontier` | Display the current Pareto frontier as a table |
+| `helix frontier` | Display the current Pareto frontier as a table. When frontier scores average several measurements ([noisy evaluators](../concepts/how-it-works.md#noisy-evaluators)), a `Samples/id` column shows how many |
 | `helix best` | Show the best candidate; `--export PATH` copies its files (what HELIX committed for it, without HELIX's prompt, logs and batch files) |
 | `helix history` | Show the candidate lineage as a tree |
 | `helix resume` | Resume a previously interrupted evolution run |
 | `helix clean` | Remove all worktrees and `.helix/` state (with confirmation) |
-| `helix log` | Show every candidate in order: parent, outcome (frontier, dominated or rejected and why), score change against its parent, files changed, and the agent's change summary when `evolution.sibling_history` is on |
+| `helix log` | Show every candidate in order: parent, outcome (frontier, dominated or rejected and why), score change against its parent (with `samples/id` when frontier scores average several measurements), files changed, and the agent's change summary when `evolution.sibling_history` is on |
 | `helix attempts` | Surface rejected attempt records and perfect-skip events from `.helix/attempts/` and `.helix/skips/` |
 | `helix timing` | Show where the run's time went (work by kind and candidate fate, wall time per generation); `--perfetto FILE` exports a timeline |
 | `helix ui` | Open a read-only live dashboard of the project in the browser ([guide](../guides/ui.md)) |

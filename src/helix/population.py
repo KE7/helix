@@ -11,7 +11,7 @@ import json
 import logging
 import random
 from collections.abc import Iterator, Mapping
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -915,6 +915,41 @@ class ParetoFrontier:
 # ---------------------------------------------------------------------------
 # Shared utilities
 # ---------------------------------------------------------------------------
+
+
+def with_instance_scores(result: EvalResult, scores: dict[str, float]) -> EvalResult:
+    """Copy *result* with new per-id scores, keeping ``scores["success"]`` their mean.
+
+    The ``helix_result`` parser defines ``success`` as the mean of the per-id
+    scores, so it must follow them when they are averaged.
+    """
+    summary = dict(result.scores)
+    if "success" in summary and scores:
+        summary["success"] = sum(scores.values()) / len(scores)
+    return replace(result, instance_scores=scores, scores=summary)
+
+
+def with_score_means(
+    result: EvalResult,
+    score_sums: Mapping[str, Mapping[str, float]],
+    score_counts: Mapping[str, Mapping[str, int]],
+) -> EvalResult:
+    """Return *result* with each re-scored id set to its running mean.
+
+    *score_sums* and *score_counts* are ``EvolutionState``'s, which a resume
+    trusts over ``evaluations/<id>.json``: applying them here rebuilds the
+    frontier, and what ``helix frontier`` / ``helix log`` show, even if a
+    crash left the evaluation file one fold behind.
+    """
+    sums = score_sums.get(result.candidate_id)
+    counts = score_counts.get(result.candidate_id)
+    if not sums or not counts:
+        return result
+    scores = dict(result.instance_scores)
+    for eid, total in sums.items():
+        if eid in scores and counts.get(eid, 0) > 0:
+            scores[eid] = total / counts[eid]
+    return with_instance_scores(result, scores)
 
 
 def gen_from_id(candidate_id: str) -> int:
