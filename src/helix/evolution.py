@@ -2196,9 +2196,9 @@ def _run_evolution_impl(
     validation_context_hash = _validation_hash({
         "evaluator": config.evaluator.model_dump(mode="json"),
         "protected_files": current_root_manifest,
-        # Includes externally pinned scoring inputs such as a skill library snapshot.
-        "environment": {key: os.environ.get(key) for key in config.passthrough_env}
-        | config.env,
+        # Fixed values from helix.toml, such as a pinned library snapshot.
+        # passthrough_env values (GPU ids, tokens) may change between restarts.
+        "environment": config.env,
         "train_ids": train_loader.all_ids() if train_loader is not None else None,
         "val_ids": full_val_example_ids,
         "stage_ids": stage_val_example_ids,
@@ -2317,8 +2317,6 @@ def _run_evolution_impl(
                 # Retry the batch under a single scoring context.
                 invalid_receipts = set(state.pending_validation)
                 state.pending_validation.clear()
-                if minibatch_cache is not None:
-                    minibatch_cache._cache.clear()
                 print_warning("Validation receipt no longer matches the run; retrying the generation.")
                 break
         if _reconcile_incomplete_attempts_on_resume(
@@ -3431,6 +3429,9 @@ def _run_evolution_impl(
                         ),
                     )
             live.update(mutations_attempted=mutations_attempted)
+            # Save the charges now: gating can run a full train evaluation per
+            # child, and a stop there must not lose what the batch already spent.
+            save_state(state, project_root)
 
             # ---- Step 3: Sequential acceptance (sampling order) ----
             # Read worker results in pre-sampling order.  Budget mutations, lineage

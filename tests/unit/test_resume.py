@@ -129,7 +129,9 @@ def test_state_saved_before_crash(tmp_path: Path) -> None:
         ("tail", "context"),
         ("tail", "parent"),
         ("tail", "sample"),
+        ("tail", "passthrough"),
         ("mutation", None),
+        ("gate", None),
     ],
 )
 def test_restart_committed_mutation(tmp_path, monkeypatch, interrupt_at, mismatch):
@@ -151,7 +153,7 @@ def test_restart_committed_mutation(tmp_path, monkeypatch, interrupt_at, mismatc
     base_dir = tmp_path / ".helix"
     child_id = "g1-s1"
     child_tree = base_dir / "worktrees" / child_id
-    monkeypatch.setenv("NEURHO_LIBRARY_SNAPSHOT", "library-a")
+    monkeypatch.setenv("GPU_ID", "0")
     config = HelixConfig(
         objective="Improve score",
         evaluator=EvaluatorConfig(command="echo score"),
@@ -159,7 +161,8 @@ def test_restart_committed_mutation(tmp_path, monkeypatch, interrupt_at, mismatc
         evolution=EvolutionConfig(
             max_generations=1, minibatch_size=14, val_stage_size=45, cache_evaluation=False,
         ),
-        passthrough_env=["NEURHO_LIBRARY_SNAPSHOT"],
+        env={"LIBRARY_SNAPSHOT": "library-a"},
+        passthrough_env=["GPU_ID"],
     )
 
     mutations = []
@@ -188,6 +191,12 @@ def test_restart_committed_mutation(tmp_path, monkeypatch, interrupt_at, mismatc
         )
 
     save_evaluation = evolution._save_evaluation
+    snapshot = evolution.snapshot_candidate
+
+    def snapshot_child(candidate, message):
+        if not interrupted and interrupt_at == "gate" and candidate.id == child_id:
+            raise KeyboardInterrupt("restart")
+        return snapshot(candidate, message)
 
     def publish(base_dir, result):
         if not interrupted and interrupt_at == "publication" and result.candidate_id == child_id:
@@ -197,6 +206,7 @@ def test_restart_committed_mutation(tmp_path, monkeypatch, interrupt_at, mismatc
     monkeypatch.setattr(evolution, "mutate", mutate)
     monkeypatch.setattr(evolution, "run_evaluator", evaluate)
     monkeypatch.setattr(evolution, "_save_evaluation", publish)
+    monkeypatch.setattr(evolution, "snapshot_candidate", snapshot_child)
     with pytest.raises(KeyboardInterrupt, match="restart"):
         evolution.run_evolution(config, tmp_path, base_dir)
 
@@ -206,7 +216,10 @@ def test_restart_committed_mutation(tmp_path, monkeypatch, interrupt_at, mismatc
     assert state.frontier == ["g0-s0"]
     assert child_tree.is_dir()
     child_sha = git(child_tree, "rev-parse", "HEAD")
-    if interrupt_at == "mutation":
+    if interrupt_at == "gate":
+        # Seed validation plus the parent and child minibatches, saved before gating.
+        assert state.budget.evaluations == 210 + 2 * 14
+    if interrupt_at in ("mutation", "gate"):
         assert state.pending_validation == {}
     else:
         assert state.generation == 1
@@ -221,7 +234,9 @@ def test_restart_committed_mutation(tmp_path, monkeypatch, interrupt_at, mismatc
             {"stage", "tail"} if interrupt_at == "publication" else {"stage"}
         )
     if mismatch == "context":
-        monkeypatch.setenv("NEURHO_LIBRARY_SNAPSHOT", "library-b")
+        config = config.model_copy(update={"env": {"LIBRARY_SNAPSHOT": "library-b"}})
+    elif mismatch == "passthrough":
+        monkeypatch.setenv("GPU_ID", "1")
     elif mismatch == "parent":
         parent_eval = base_dir / "evaluations" / "g0-s0.json"
         payload = json.loads(parent_eval.read_text())
@@ -242,7 +257,7 @@ def test_restart_committed_mutation(tmp_path, monkeypatch, interrupt_at, mismatc
     assert final.frontier == ["g0-s0", child_id]
     assert final.pending_validation == {}
     assert len(final.instance_scores[child_id]) == 210
-    if mismatch or interrupt_at == "mutation":
+    if mismatch in ("context", "parent", "sample") or interrupt_at in ("mutation", "gate"):
         remove.assert_called_once()
         assert mutations == [child_id, child_id]
         assert evaluations == [

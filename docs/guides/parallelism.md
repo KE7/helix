@@ -6,8 +6,11 @@ HELIX saves a receipt in `.helix/state.json` for each committed mutation selecte
 for validation. Each finished validation stage is saved with its budget charge.
 On resume, HELIX keeps those worktrees and continues at the first unfinished
 stage when the commits, parent scores, minibatch and evaluation context match.
-The evaluation context includes protected evaluator files, dataset IDs and
-configured environment values such as a pinned library snapshot.
+The evaluation context includes the `[evaluator]` settings, protected evaluator
+files, dataset IDs and the fixed values in the `[env]` table of `helix.toml`,
+such as a pinned library snapshot. Values passed through with `passthrough_env` (a GPU id, a
+token) are not part of it, so changing them between restarts keeps the child.
+To have a change discard it, set the value under `[env]` instead.
 
 An interruption before validation receipts are saved, or a mismatch on
 resume, causes HELIX to discard the unfinished attempts and retry the

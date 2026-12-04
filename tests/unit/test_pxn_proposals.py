@@ -230,6 +230,8 @@ class TestDefaultApplyOrder:
             "frontier g0-s0",
             "save_state",
             "lineage g0-s0<-None",
+            # The workers' charges, saved before gating.
+            "save_state",
             "lineage g1-s1<-g0-s0",
             "snapshot g1-s1",
             "lineage g1-s2<-g0-s0",
