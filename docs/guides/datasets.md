@@ -23,6 +23,12 @@ Where each split's ids come from, when more than one key is set:
   With neither, validation uses the training ids, as GEPA does when no
   `valset` is given: `train_size = 200` alone validates on `"0"` to `"199"`.
 
+With no validation set, every fresh re-score of a parent on its training
+minibatch is also averaged into that parent's frontier scores. To average
+re-scores, omit the validation set. With a validation set given, frontier
+scores stay single measurements, even when the two sets share id names. See
+[Noisy evaluators](../concepts/how-it-works.md#noisy-evaluators).
+
 ### Grouped ids for stratified sampling
 
 `evolution.batch_sampler = "stratified"` groups ids by the text before the

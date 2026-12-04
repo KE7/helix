@@ -673,6 +673,8 @@ def _reconcile_incomplete_attempts_on_resume(
     for candidate_id in incomplete_ids:
         (base_dir / "evaluations" / f"{candidate_id}.json").unlink(missing_ok=True)
         state.instance_scores.pop(candidate_id, None)
+        state.score_sums.pop(candidate_id, None)
+        state.score_counts.pop(candidate_id, None)
     state.frontier = [cid for cid in state.frontier if cid not in incomplete_ids]
     state.active_frontier = {
         objective: [cid for cid in ids if cid not in incomplete_ids]
@@ -1400,6 +1402,98 @@ def _stage_val_example_ids(
     if stage_size is None or stage_size <= 0:
         return []
     return full_example_ids[: min(stage_size, len(full_example_ids))]
+
+
+def _with_instance_scores(result: EvalResult, scores: dict[str, float]) -> EvalResult:
+    """Copy *result* with new per-id scores, keeping ``scores["success"]`` their mean.
+
+    The ``helix_result`` parser defines ``success`` as the mean of the per-id
+    scores, so it must follow them when they are averaged.
+    """
+    summary = dict(result.scores)
+    if "success" in summary and scores:
+        summary["success"] = sum(scores.values()) / len(scores)
+    return replace(result, instance_scores=scores, scores=summary)
+
+
+def _with_score_means(result: EvalResult, state: EvolutionState) -> EvalResult:
+    """Return *result* with each re-scored id set to its running mean.
+
+    Used on resume, so the frontier ranks on ``state.json``'s sums and counts
+    even if a crash left ``evaluations/<id>.json`` one fold behind.
+    """
+    sums = state.score_sums.get(result.candidate_id)
+    counts = state.score_counts.get(result.candidate_id)
+    if not sums or not counts:
+        return result
+    scores = dict(result.instance_scores)
+    for eid, total in sums.items():
+        if eid in scores and counts.get(eid, 0) > 0:
+            scores[eid] = total / counts[eid]
+    return _with_instance_scores(result, scores)
+
+
+def _fold_parent_rescores(
+    state: EvolutionState,
+    frontier: ParetoFrontier,
+    rescores: Iterable[EvalResult],
+    val_ids: frozenset[str],
+) -> list[EvalResult]:
+    """Average each parent's fresh minibatch scores into its frontier scores.
+
+    HELIX departs from GEPA here.  GEPA measures each program's validation
+    scores once (``GEPAState.update_state_with_new_program``) and ranks on
+    them for the rest of the run.  In a noisy simulator a fragile policy that
+    passed an id once by luck then keeps its frontier spot; this was seen
+    while writing the RHO paper.  Every parent pick already re-scores the
+    parent on fresh evaluator runs (the cache is bypassed, as in GEPA's
+    ``ReflectiveMutationProposer.propose``), so when the training set is the
+    validation set those runs are more samples of the scores the frontier
+    ranks on.  Each one is folded in as a plain running mean per
+    (candidate, id); the validation measurement is sample one.  Pareto
+    selection re-picks the best-looking candidates most, so lucky scores are
+    corrected where they matter.
+
+    Called once per generation, after the proposal workers finish and before
+    any gate, so the workers never see a score change and a resume finds one
+    consistent set of scores.  The acceptance gate is untouched: it compares
+    a child with these same fresh parent scores, never with the means.
+
+    *val_ids* is every validation id when no validation set is given
+    (``_validation_is_training_set``), else empty, which makes this a no-op:
+    with a validation set nothing is averaged, even where training and
+    validation ids coincide, since they may name different examples.
+    Returns the updated results, which the caller persists.
+    """
+    updated: dict[str, EvalResult] = {}
+    if not val_ids:
+        return []
+    for fresh in rescores:
+        cid = fresh.candidate_id
+        current = updated.get(cid) or frontier.get_result(cid)
+        if current is None:
+            continue
+        ids = [
+            eid for eid in fresh.instance_scores
+            if eid in val_ids and eid in current.instance_scores
+        ]
+        if not ids:
+            continue
+        sums = state.score_sums.setdefault(cid, {})
+        counts = state.score_counts.setdefault(cid, {})
+        scores = dict(current.instance_scores)
+        for eid in ids:
+            if eid not in counts:
+                sums[eid] = float(current.instance_scores[eid])
+                counts[eid] = 1
+            sums[eid] += float(fresh.instance_scores[eid])
+            counts[eid] += 1
+            scores[eid] = sums[eid] / counts[eid]
+        updated[cid] = _with_instance_scores(current, scores)
+    for result in updated.values():
+        frontier.update_scores(result)
+        state.instance_scores[result.candidate_id] = result.instance_scores
+    return list(updated.values())
 
 
 def _scores_for_example_ids(result: EvalResult, example_ids: list[str]) -> list[float]:
@@ -2212,6 +2306,14 @@ def _run_evolution_impl(
     _full_eval_policy = FullEvaluationPolicy()
     full_val_example_ids = _full_val_example_ids(config, val_loader)
     stage_val_example_ids = _stage_val_example_ids(config, full_val_example_ids)
+    # Parent re-scores are averaged into frontier scores only when the
+    # validation set is the training set (no validation set given, as in
+    # GEPA); see ``_fold_parent_rescores``.
+    rescored_val_ids = (
+        frozenset(full_val_example_ids)
+        if use_minibatch_gate and _validation_is_training_set(config)
+        else frozenset[str]()
+    )
 
     # ------------------------------------------------------------------
     # State: load (resume) or initialise (fresh run)
@@ -2326,7 +2428,7 @@ def _run_evolution_impl(
                     operation="restored",
                 )
                 candidates[cid] = cand
-                frontier.add(cand, result)
+                frontier.add(cand, _with_score_means(result, state))
         _sync_frontier_state()
 
     # ------------------------------------------------------------------
@@ -3221,6 +3323,32 @@ def _run_evolution_impl(
                     )
             live.update(mutations_attempted=mutations_attempted)
 
+            # ---- Step 2b: Fold parent re-scores into frontier scores ----
+            # Departs from GEPA; see ``_fold_parent_rescores``.  Runs here, in
+            # sampling order, after every worker has finished and before any
+            # gate, so it is the one point where frontier scores change
+            # outside an accept.  The gates below still compare each child
+            # with ``wr.parent_eval_result``, the fresh scores, not the means.
+            # state.json is saved first: on resume its sums and counts win
+            # over evaluations/, so a crash between the two writes is safe.
+            _folded = _fold_parent_rescores(
+                state,
+                frontier,
+                (
+                    wr.parent_eval_result
+                    for wr in worker_results
+                    if wr is not None
+                    and wr.presample_ctx[2] is not None
+                    and wr.parent_eval_result is not None
+                ),
+                rescored_val_ids,
+            )
+            if _folded:
+                _sync_frontier_state()
+                _save_state(state)
+                for _res in _folded:
+                    _save_evaluation(base_dir, _res)
+
             # ---- Step 3: Sequential acceptance (sampling order) ----
             # Read worker results in pre-sampling order.  Budget mutations, lineage
             # writes, and frontier updates are all sequential here — mirrors
@@ -3854,7 +3982,7 @@ def _run_evolution_impl(
     # ------------------------------------------------------------------
     # Permanent summary after the live display disappears
     render_budget(state.budget, config.evolution)
-    render_frontier_table(frontier, frontier._results)
+    render_frontier_table(frontier, frontier.results, state.score_counts)
 
     best = frontier.best()
 

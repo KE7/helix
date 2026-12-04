@@ -229,6 +229,11 @@ class TestDefaultPathUnchanged:
             "frontier g0-s0",
             "save_state",
             "lineage g0-s0<-None",
+            # Validation reuses the train ids here, so both parent re-scores
+            # of g0-s0 fold into its frontier scores once the workers finish
+            # and before either gate (``_fold_parent_rescores``).
+            "save_state",
+            "frontier g0-s0",
             # Proposal 0 is gated *and* fully applied before proposal 1 is
             # touched.  A gate-all-then-apply-all rewrite would hoist both
             # lineage writes above both val evals.

@@ -23,7 +23,7 @@ from helix.sibling_history import normalize_history
 # ``state.json``; subsequent bumps mark explicit JSON-native schema
 # additions (the unversioned predecessor is treated as v0; ``load_state``
 # migrates by default-filling missing fields).
-SCHEMA_VERSION: int = 3
+SCHEMA_VERSION: int = 4
 
 
 @dataclass
@@ -135,6 +135,15 @@ class EvolutionState:
     # parent produces is kept, with no cap.  See ``helix.sibling_history``
     # for the entry shape.
     sibling_history: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    # Running mean of each frontier candidate's per-id validation score, for
+    # runs with no validation set, which validate on the training set (see
+    # ``evolution._fold_parent_rescores``).  ``score_sums[cid][id]`` is the
+    # sum of every measurement of that score and ``score_counts[cid][id]``
+    # how many there were; the frontier ranks on their ratio.  An id with no
+    # entry was measured once, by validation, and its frontier score is that
+    # measurement.  Absent before v4.
+    score_sums: dict[str, dict[str, float]] = field(default_factory=dict)
+    score_counts: dict[str, dict[str, int]] = field(default_factory=dict)
     # GEPA parity (rng-state-persist audit D1): persisted schema version.
     # Mirrors GEPA's ``validation_schema_version`` field, stamped from the
     # ``GEPAState._VALIDATION_SCHEMA_VERSION`` class-var (``core/state.py``).
@@ -189,6 +198,8 @@ def save_state(state: EvolutionState, base_dir: Path) -> None:
         "frontier_type": state.frontier_type,
         "resume_semantics": state.resume_semantics,
         "sibling_history": state.sibling_history,
+        "score_sums": state.score_sums,
+        "score_counts": state.score_counts,
     }
 
     # Atomic write: write to tmp file in same directory, then rename
@@ -268,6 +279,9 @@ def load_state(base_dir: Path) -> EvolutionState | None:
         # Absent before v3, and hand-editable like the rest of state.json, so
         # the shape is re-derived rather than trusted.
         sibling_history=normalize_history(data.get("sibling_history")),
+        # Absent before v4: every frontier score was then a single measurement.
+        score_sums=data.get("score_sums", {}),
+        score_counts=data.get("score_counts", {}),
         schema_version=SCHEMA_VERSION,
     )
 

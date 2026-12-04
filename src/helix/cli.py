@@ -26,6 +26,7 @@ from helix.display import (
     print_info,
     print_success,
     print_warning,
+    format_sample_counts,
     render_frontier_table,
 )
 from helix.exceptions import ResumeIncompatibleError, print_helix_error
@@ -713,11 +714,10 @@ def frontier_cmd(project_dir: Path | None) -> None:
         print_warning("No evolution state found. Run `helix evolve` first.")
         return
 
-    all_results, _ = _load_all_evaluations(base_dir)
     frontier, _, skipped = _reconstruct_frontier(base_dir, state)
     for skipped_entry in skipped:
         print_warning(f"Skipping frontier entry: {skipped_entry}")
-    render_frontier_table(frontier, all_results)
+    render_frontier_table(frontier, frontier.results, state.score_counts)
 
 
 # ---------------------------------------------------------------------------
@@ -945,6 +945,10 @@ def _log_rows(project_root: Path, base_dir: Path) -> list[tuple[str, ...]]:
             if parent_result is not None:
                 delta = result.aggregate_score() - parent_result.aggregate_score()
                 score += f" ({delta:+.3f})"
+            if state is not None and state.score_counts:
+                score += "\nsamples/id " + format_sample_counts(
+                    result.instance_scores, state.score_counts.get(entry.id)
+                )
         else:
             outcome, score = "no result", ""
         parent = " + ".join(entry.parents) if entry.parents else "-"

@@ -17,6 +17,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or earlier can't be resumed; finish it with the version that started it,
   or start a fresh run. Configs that set both, and every bundled example, are
   unaffected.
+- When no validation set is given (no `val_size` in `[dataset]`, no
+  `val_path` in `[seedless]`), validation uses the training set, and a
+  frontier candidate's per-id scores are now the mean of its validation score
+  and every fresh re-score it got when picked as a parent. A candidate that
+  passed a noisy evaluator once by luck no longer keeps its frontier spot on
+  that one measurement. The acceptance gate is unchanged. `helix frontier`
+  and `helix log` show how many samples each score averages. Runs with a
+  validation set are unchanged, even where training and validation ids
+  coincide. See
+  [Noisy evaluators](https://ke7.github.io/helix/concepts/how-it-works.html#noisy-evaluators).
+- `.helix/state.json` is now schema version 4 (adds `score_sums` and
+  `score_counts`). Older state files load and resume as before.
 
 ## [0.4.0] - 2026-11-23
 
