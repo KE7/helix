@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import random
+import re
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass, field
 from types import MappingProxyType
@@ -24,6 +25,15 @@ if TYPE_CHECKING:
 
 
 FrontierType = Literal["instance", "objective", "hybrid", "cartesian"]
+# Candidate ids are ``g<generation>-<kind><counter>`` (``g10-s10``, ``g3-m1``).
+_ID_NUMBERS = re.compile(r"^g(\d+)-[a-z](\d+)$")
+
+
+def _id_order(candidate_id: str) -> tuple[int, int, str]:
+    """Order ids by generation, then counter, then id, so ``g10-s10`` is newer than ``g9-s9``; an id of another form
+    sorts as generation 0."""
+    match = _ID_NUMBERS.match(candidate_id)
+    return (int(match[1]), int(match[2]), candidate_id) if match else (0, 0, candidate_id)
 
 
 class MissingObjectiveScoresError(ValueError):
@@ -697,12 +707,20 @@ class ParetoFrontier:
 
         Iterative fixed-point elimination:
         1. Collect all programs appearing in any frontier key.
-        2. Sort by ``(score, candidate_id)`` ascending (worst first — lower-scoring
-           programs are checked first and more likely to be eliminated).  The id
-           is part of the sort key, not decoration: the programs are collected by
-           walking ``set`` fronts, so equal-scoring candidates would otherwise be
-           ordered by the per-process string-hash salt, and step 3 stops at the
-           *first* dominated candidate it finds.
+        2. Sort by ``(score, generation, counter, candidate_id)`` ascending (worst
+           first — lower-scoring programs are checked first and more likely to be
+           eliminated).  The id order is part of the sort key, not decoration: the
+           programs are collected by walking ``set`` fronts, so equal-scoring
+           candidates would otherwise be ordered by the per-process string-hash
+           salt, and step 3 stops at the *first* dominated candidate it finds.
+           Among exact ties the oldest is checked first, so the newest survives;
+           ordering by the id string would rank ``g9-s9`` above ``g10-s10``.
+           GEPA sorts by score alone over ``int`` indices given in creation
+           order (``GEPAState.update_state_with_new_program``), so its ties
+           fall to the iteration order of its ``int`` sets: oldest first when
+           the indices fit the set's hash table, as for a front holding every
+           candidate.  HELIX keeps that order on every front; GEPA's can wrap
+           (a front ``{3, 10}`` keeps 3).
         3. Repeatedly scan: for each non-eliminated candidate y, check if y is
            dominated by ``set(programs) - {y} - dominated``.  If dominated,
            mark and restart scan.  Repeat until a full pass finds nothing.
@@ -720,7 +738,7 @@ class ParetoFrontier:
         if scores is None:
             scores = dict.fromkeys(programs, 1.0)
 
-        programs = sorted(programs, key=lambda x: (scores.get(x, 0.0), x), reverse=False)
+        programs = sorted(programs, key=lambda x: (scores.get(x, 0.0), *_id_order(x)), reverse=False)
 
         found_to_remove = True
         while found_to_remove:
