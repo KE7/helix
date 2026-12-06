@@ -75,8 +75,9 @@ closes the open popover or panel, and otherwise returns to the Loop. Each view h
   keys), their mean score against the keys they hold, and a strip of the best score on every validation instance. Click
   a cell of the strip for that instance's score in every accepted candidate. With an `objective`, `hybrid` or
   `cartesian` frontier it shows a table of objective means and a plot of one objective against another. Candidates
-  with the same score on every key keep one place on the frontier between them, as in GEPA, so the candidate with the
-  best score can be listed as dominated.
+  with the same score on every key keep one place on the frontier between them, as in GEPA: the one with the higher
+  mean validation score holds it, and the newest when those means are equal too, so the candidate with the best score
+  can be listed as dominated.
 - **Lineage**: every proposal by generation, joined to its parents, with the path to the best candidate in cyan and
   frontier members ringed. Height has no meaning. Among siblings the one with the most descendants sits in the middle,
   so a parent's most productive line runs on from it, and the others alternate above and below; proposals that branch

@@ -424,6 +424,25 @@ class TestEliminationScanRanksByMean:
         assert result.aggregate_score() == pytest.approx(0.6)
 
 
+class TestExactTiesKeepTheNewest:
+    """Equal scores on the same fronts: each candidate dominates the other, and the newest generation survives."""
+
+    def test_generation_ten_outlives_generation_nine(self):
+        fronts = {"i1": {"g9-s9", "g10-s10"}, "i2": {"g9-s9", "g10-s10"}}
+        dominators, cleaned = ParetoFrontier._remove_dominated_programs(fronts, {"g9-s9": 0.5, "g10-s10": 0.5})
+        assert dominators == {"g10-s10"} and cleaned == {"i1": {"g10-s10"}, "i2": {"g10-s10"}}
+
+    def test_within_a_generation_the_later_counter_survives(self):
+        fronts = {"i1": {"g4-s2", "g4-s11"}}
+        dominators, _ = ParetoFrontier._remove_dominated_programs(fronts, {"g4-s2": 1.0, "g4-s11": 1.0})
+        assert dominators == {"g4-s11"}
+
+    def test_a_higher_score_still_wins_over_a_newer_id(self):
+        fronts = {"i1": {"g9-s9", "g10-s10"}}
+        dominators, _ = ParetoFrontier._remove_dominated_programs(fronts, {"g9-s9": 0.6, "g10-s10": 0.5})
+        assert dominators == {"g9-s9"}
+
+
 # ---------------------------------------------------------------------------
 # Cross-process reproducibility
 # ---------------------------------------------------------------------------

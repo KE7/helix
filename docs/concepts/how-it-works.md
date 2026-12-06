@@ -65,7 +65,7 @@ Meta-Harness ([Lee et al., 2026](https://arxiv.org/abs/2603.28052)) is concurren
 
 1. **Seed** — Your starting code is copied into a git worktree and evaluated
 2. **Evaluate** — Run the evaluator command in the candidate worktree and parse its `HELIX_RESULT` line. With sandboxed evaluation (`[sandbox].enabled = true`, `[sandbox].evaluator = true`, and `[evaluator.sidecar]`), HELIX starts the private evaluator sidecar once per run and runs short-lived evaluator-runner containers that call it
-3. **Select** — Pick a parent from the Pareto frontier (weighted by instance wins)
+3. **Select** — Pick a parent from the Pareto frontier (weighted by instance wins). Candidates that tie on every frontier key keep one place on it: the one with the higher mean validation score, and the newest when those means are equal too
 4. **Mutate** — Spawn the configured agent backend in the candidate's worktree. With `[sandbox].enabled = true`, the backend runs in an isolated Docker workspace, where it can edit candidate files and use its backend auth but does not join the evaluator network
 5. **Gate** — Re-evaluate on the train set. Reject if the mutation caused regressions
 6. **Pareto Update** — Evaluate on the val set and update the Pareto frontier

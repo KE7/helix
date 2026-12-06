@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- When candidates tie on every frontier key and also on mean validation score, dominance removal now keeps the
+  newest. It is the one `pareto` parent selection and merge pairing draw, the `helix ui` Frontier shows and the run
+  result lists as non-dominated; `top_k_pareto` applies the same rule within its top-k subset, which it still fills
+  in discovery order on equal scores. Such ties are ordered by generation, then counter (`g10-s10` after `g9-s9`).
+  They were ordered by the id string, so once a generation number or counter reached 10 an older tied candidate
+  removed a newer one. `current_best` and the greedy branch of `epsilon_greedy` still pick the earliest of equal
+  scores. No config change is needed.
+
 ## [0.4.0] - 2026-11-23
 
 ### Added
