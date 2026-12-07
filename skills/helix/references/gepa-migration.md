@@ -61,6 +61,13 @@ Migration usually means:
 | `merge=MergeConfig(...)` | `[evolution].merge_enabled = true` plus merge fields |
 | GEPA proposer model | `[agent]` coding backend/model/effort |
 
+One difference changes results: with no `valset` (HELIX: no `val_size` in
+`[dataset]` and no `val_path` in `[seedless]`), HELIX averages each
+parent's fresh minibatch re-scores into its frontier scores, where GEPA keeps
+the first validation measurement. A deterministic evaluator gives the same
+frontier either way. See
+[Noisy evaluators](https://ke7.github.io/helix/concepts/how-it-works.html#noisy-evaluators).
+
 ## Evaluator Translation
 
 GEPA single-example evaluator:

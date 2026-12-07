@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **BREAKING:** `[dataset] train_size` without `val_size` now validates on the
+  training ids `"0"` to `"train_size-1"`, as GEPA does when no `valset` is
+  given. Before, HELIX ran a single validation call with no ids. A config that
+  sets only `train_size` now scores every candidate on all training ids, so
+  validation costs `train_size` evaluations instead of 1; to keep a separate
+  validation set, set `val_size`. A run like that started with HELIX 0.4.0
+  or earlier can't be resumed; finish it with the version that started it,
+  or start a fresh run. Configs that set both, and every bundled example, are
+  unaffected.
+- When no validation set is given (no `val_size` in `[dataset]`, no
+  `val_path` in `[seedless]`), validation uses the training set, and a
+  frontier candidate's per-id scores are now the mean of its validation score
+  and every fresh re-score it got when picked as a parent. A candidate that
+  passed a noisy evaluator once by luck no longer keeps its frontier spot on
+  that one measurement. The mutation minibatch gate still compares a child
+  with its parent's fresh scores; the merge subsample gate and the
+  `val_stage_size` gate now compare with the averaged parent scores. Validation
+  calls in this mode get `HELIX_SPLIT=train` (they score training examples),
+  so an evaluator that chose data by `HELIX_SPLIT=val` with `[seedless]` and no
+  `val_path` now loads the training examples it is scored on. Averaging
+  assumes an id's score does not depend on the other ids in the batch.
+  `helix frontier` and `helix log` show how many samples each score averages. Runs with a
+  validation set are unchanged, even where training and validation ids
+  coincide. See
+  [Noisy evaluators](https://ke7.github.io/helix/concepts/how-it-works.html#noisy-evaluators).
+- `.helix/state.json` is now schema version 4 (adds `score_sums` and
+  `score_counts`). Older state files load and resume as before, except
+  `[dataset] train_size`-only runs (see the BREAKING entry above).
+
 ## [0.4.0] - 2026-11-23
 
 ### Added

@@ -6,7 +6,7 @@
 ├── config.toml          # Snapshot of helix.toml at run start
 ├── helix.log            # Run log: errors and warnings land here
 ├── evaluator_manifest.json # Protected evaluator file hashes
-├── state.json           # Generation, frontier, budget
+├── state.json           # Generation, frontier, budget, per-id score sums and sample counts
 ├── timing.jsonl         # Timing spans and agent usage, appended by every run
 ├── lineage.json         # Ancestry and files changed per candidate
 ├── worktrees/
@@ -14,7 +14,7 @@
 │   ├── g1-s1/           # Gen 1 Mutation 1
 │   └── g2-m1/           # Gen 2 Merge 1
 ├── evaluations/
-│   └── g0-s0.json       # Full-validation EvalResult per frontier candidate
+│   └── g0-s0.json       # Full-validation EvalResult per frontier candidate (averaged scores when no validation set is given)
 ├── attempts/            # Per-rejected-candidate attempt records (JSON)
 └── skips/               # Per-generation perfect-skip event lists (JSON)
 ```

@@ -26,11 +26,18 @@ from helix.display import (
     print_info,
     print_success,
     print_warning,
+    format_sample_counts,
     render_frontier_table,
 )
 from helix.exceptions import ResumeIncompatibleError, print_helix_error
 from helix.lineage import LineageEntry, load_lineage
-from helix.population import EvalResult, FrontierType, ParetoFrontier, Candidate
+from helix.population import (
+    Candidate,
+    EvalResult,
+    FrontierType,
+    ParetoFrontier,
+    with_score_means,
+)
 from helix.state import load_state, save_state
 from helix import timing
 from helix.worktree import export_candidate, remove_worktree
@@ -297,7 +304,15 @@ def _reconstruct_frontier(
             operation="restored",
         )
         candidates[cid] = cand
-        frontier.add(cand, result)
+        # As resume does: state.json's sums and counts win over evaluations/.
+        frontier.add(
+            cand,
+            with_score_means(
+                result,
+                getattr(state, "score_sums", {}),
+                getattr(state, "score_counts", {}),
+            ),
+        )
 
     return frontier, candidates, skipped
 
@@ -713,11 +728,10 @@ def frontier_cmd(project_dir: Path | None) -> None:
         print_warning("No evolution state found. Run `helix evolve` first.")
         return
 
-    all_results, _ = _load_all_evaluations(base_dir)
     frontier, _, skipped = _reconstruct_frontier(base_dir, state)
     for skipped_entry in skipped:
         print_warning(f"Skipping frontier entry: {skipped_entry}")
-    render_frontier_table(frontier, all_results)
+    render_frontier_table(frontier, frontier.results, state.score_counts)
 
 
 # ---------------------------------------------------------------------------
@@ -897,6 +911,12 @@ def _log_rows(project_root: Path, base_dir: Path) -> list[tuple[str, ...]]:
     evaluations, _ = _load_all_evaluations(base_dir)
     attempts = {r.get("candidate_id"): r for r in _load_attempts(base_dir)}
     state = load_state(project_root)
+    if state is not None:
+        # As resume does: state.json's sums and counts win over evaluations/.
+        evaluations = {
+            cid: with_score_means(result, state.score_sums, state.score_counts)
+            for cid, result in evaluations.items()
+        }
     wins: dict[str, int] = {}
     if state:
         for ids in state.active_frontier.values():
@@ -945,6 +965,10 @@ def _log_rows(project_root: Path, base_dir: Path) -> list[tuple[str, ...]]:
             if parent_result is not None:
                 delta = result.aggregate_score() - parent_result.aggregate_score()
                 score += f" ({delta:+.3f})"
+            if state is not None and state.score_counts:
+                score += "\nsamples/id " + format_sample_counts(
+                    result.instance_scores, state.score_counts.get(entry.id)
+                )
         else:
             outcome, score = "no result", ""
         parent = " + ".join(entry.parents) if entry.parents else "-"

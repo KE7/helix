@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from enum import Enum
 import threading
 from typing import TYPE_CHECKING, Any
@@ -395,11 +395,29 @@ def render_generation(
     console.print(panel)
 
 
+def format_sample_counts(
+    instance_ids: Iterable[str], counts: Mapping[str, int] | None
+) -> str:
+    """How many measurements each of a candidate's per-id scores averages.
+
+    An id missing from *counts* was measured once.  Returns ``"2"`` when
+    every id has the same count, else the range, such as ``"1-3"``.
+    """
+    per_id = [(counts or {}).get(eid, 1) for eid in instance_ids] or [1]
+    lo, hi = min(per_id), max(per_id)
+    return str(lo) if lo == hi else f"{lo}-{hi}"
+
+
 def render_frontier_table(
     frontier: "ParetoFrontier",
-    results: "dict[str, EvalResult]",
+    results: "Mapping[str, EvalResult]",
+    sample_counts: "Mapping[str, Mapping[str, int]] | None" = None,
 ) -> None:
-    """Render a Rich Table with columns: Candidate | Scores | Instance Wins | Generation | Operation."""
+    """Render a Rich Table with columns: Candidate | Scores | Instance Wins | Generation | Operation.
+
+    *sample_counts* (``EvolutionState.score_counts``) adds a ``Samples/id``
+    column when any score averages more than one measurement.
+    """
     table = Table(
         title="Pareto Frontier",
         show_header=True,
@@ -408,6 +426,8 @@ def render_frontier_table(
     )
     table.add_column("Candidate", style="cyan", no_wrap=True)
     table.add_column("Scores")
+    if sample_counts:
+        table.add_column("Samples/id", justify="right")
     table.add_column("Instance Wins", justify="right")
     table.add_column("Generation", justify="right")
     table.add_column("Operation")
@@ -425,7 +445,14 @@ def render_frontier_table(
             scores_str = "(no data)"
 
         win_count = str(len(wins.get(cid, set())))
-        table.add_row(cid, scores_str, win_count, str(cand.generation), cand.operation)
+        cells = [cid, scores_str]
+        if sample_counts:
+            cells.append(
+                format_sample_counts(
+                    result.instance_scores if result else (), sample_counts.get(cid)
+                )
+            )
+        table.add_row(*cells, win_count, str(cand.generation), cand.operation)
 
     console.print(table)
 

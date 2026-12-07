@@ -181,7 +181,9 @@ class DatasetConfig(BaseModel):
         description=(
             "Cardinality of the validation split.  If set, the full "
             "valset evaluation writes range(val_size) to "
-            "{worktree}/helix_batch.json."
+            "{worktree}/helix_batch.json.  If unset (and seedless.val_path "
+            "is unset too), validation uses the training ids, as GEPA does "
+            "when no valset is given."
         ),
     )
 

@@ -50,6 +50,8 @@ protected_files = ["evaluate.py"] # optional extra files HELIX must keep immutab
 # the evaluator (running in the worktree) filters its own dataset by those
 # ids.  For grouped ids such as "pushcube__0" (batch_sampler = "stratified"),
 # use [seedless].train_path / val_path instead; see the datasets guide.
+# Without val_size (or [seedless].val_path), validation uses the training ids,
+# as GEPA does with valset=None.
 # Leave both unset, with no [seedless] paths, for GEPA O.A. Single-Task Search /
 # HELIX single-task-no-example mode (dataset=None, valset=None).
 # train_size = 200
