@@ -26,7 +26,7 @@ This writes `helix.toml`, a `.helix/` state directory, and a `.gitignore` that i
 
 Then write the evaluator: see [Writing an evaluator](evaluator.md). Run it by hand once before `helix evolve`.
 
-## Worktree contents
+## Candidate contents
 
 Each candidate is a git worktree of your repo at `HEAD`, plus your uncommitted and untracked changes. Three things
 trip up a first run:

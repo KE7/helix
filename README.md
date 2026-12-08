@@ -36,13 +36,11 @@
 
 <p align="center"><sub>On ManiSkill 3, one HELIX mutation by Claude Sonnet 5.5 rewrote a Franka Panda solver package. Validation went from 0.064 to 1.0, and the evolved solver succeeds on all 141 train, validation and held-out trials. Validation trial 26 of each task, wrist camera top left. <a href="https://ke7.github.io/helix/experiments/maniskill-pick-place.html">Write-up</a></sub></p>
 
-HELIX improves a whole repository against an evaluator you write. Each mutation is a session of a coding agent, such as Claude Code or Codex, that reads, edits, runs and tests the code in its own git worktree before HELIX scores the result. HELIX keeps every candidate that is the best on at least one of your test cases, so a gain on one case is not thrown away for a loss on another. The search loop comes from GEPA's [optimize_anything](https://doi.org/10.1145/3786335.3813167).
-
-Unlike a single coding-agent session, HELIX keeps going: it runs many attempts against a scorer you control, keeps only changes that measurably help, and hands back plain code. You provide a repository, an objective, and an evaluator that prints a score per case.
+HELIX is an evolutionary reflective optimizer based on the core algorithm in GEPA's [optimize_anything](https://doi.org/10.1145/3786335.3813167). With HELIX, you can evolve whole multi-file repositories using coding agents, such as Claude Code or Codex. Given a simple evaluator, HELIX guides your agents to read, edit, run and test evolved code. Over time, HELIX keeps every candidate that is the best on at least one aspect you're measuring, thus providing a Pareto frontier of successful candidates.
 
 ## Watch the search live
 
-`helix ui` shows a run in your browser, while it runs or after it ends. You can follow each agent's transcript as it works, see which proposals were kept and which were rejected, and open any candidate to read its diff and its score on each instance. It never writes to the run. [Live dashboard guide](https://ke7.github.io/helix/guides/ui.html)
+With `helix ui`, you can watch a run in your browser, live or after it ends. Follow each agent's transcript as it works, see which proposals HELIX kept and which it rejected, and open any candidate to read its diff and its score on each instance. The dashboard only reads the run, so it's safe to open mid-run. The [dashboard guide](https://ke7.github.io/helix/guides/ui.html) walks through each view.
 
 <p align="center">
 <picture>
@@ -91,7 +89,7 @@ helix ui            # live dashboard in the browser
 helix best --export ./best
 ```
 
-HELIX never touches your branch, HEAD or remote: every candidate lives in a detached worktree under `.helix/worktrees/`. For a first run, turn on the [Docker sandbox](https://ke7.github.io/helix/getting-started/quickstart.html#sandbox-recommended). The [docs](https://ke7.github.io/helix/) cover [writing an evaluator](https://ke7.github.io/helix/getting-started/evaluator.html), [configuration](https://ke7.github.io/helix/guides/configuration.html) and the [CLI](https://ke7.github.io/helix/reference/cli.html).
+For a first run, turn on the [Docker sandbox](https://ke7.github.io/helix/getting-started/quickstart.html#sandbox-recommended). The [docs](https://ke7.github.io/helix/) cover [writing an evaluator](https://ke7.github.io/helix/getting-started/evaluator.html), [configuration](https://ke7.github.io/helix/guides/configuration.html) and the [CLI](https://ke7.github.io/helix/reference/cli.html).
 
 ## Examples
 

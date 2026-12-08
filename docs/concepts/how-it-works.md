@@ -35,8 +35,8 @@ GEPA `optimize_anything` ([Agrawal et al., 2026](https://doi.org/10.1145/3786335
 
 - The candidate is the whole working tree. There is no `target_file`, and a mutation may create, edit, or delete files.
 - Each mutation is a multi-turn session of a coding-agent CLI (`agy`, `claude`, `codex`, `cursor`, `opencode`, or
-  `pi`) that can read, edit, and run code in the candidate's worktree before HELIX scores it.
-- Each candidate lives in its own git worktree, so proposals run in parallel (`evolution.max_workers`).
+  `pi`) that can read, edit, and run code in its copy of the candidate before HELIX scores it.
+- Proposals run in parallel (`evolution.max_workers`).
 - An optional Docker sandbox (`[sandbox].enabled = true`) runs the agents in copies of the workspace. An optional
   evaluator sidecar (`[sandbox].evaluator = true` with `[evaluator.sidecar]`) runs evaluation on a private Docker
   network that agent containers cannot reach.

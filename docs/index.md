@@ -8,7 +8,7 @@ hide:
 
 # Evolve whole codebases with coding agents
 
-HELIX improves a whole repository against an evaluator you write. Each mutation is a session of a coding agent, such as Claude Code or Codex, that reads, edits, runs and tests the code in its own git worktree before HELIX scores the result. HELIX keeps every candidate that is the best on at least one of your test cases, so a gain on one case is not thrown away for a loss on another. The search loop comes from GEPA's [optimize_anything](https://doi.org/10.1145/3786335.3813167).
+HELIX is an evolutionary reflective optimizer based on the core algorithm in GEPA's [optimize_anything](https://doi.org/10.1145/3786335.3813167). With HELIX, you can evolve whole multi-file repositories using coding agents, such as Claude Code or Codex. Given a simple evaluator, HELIX guides your agents to read, edit, run and test evolved code. Over time, HELIX keeps every candidate that is the best on at least one aspect you're measuring, thus providing a Pareto frontier of successful candidates.
 
 [Get started](getting-started/quickstart.md){ .md-button .md-button--primary } [See the results](showcase.md){ .md-button }
 
@@ -26,7 +26,7 @@ On ManiSkill 3, one HELIX mutation by Claude Sonnet 5.5 rewrote a Franka Panda s
 
 ## Watch the search live
 
-`helix ui` shows a run in your browser, while it runs or after it ends. You can follow each agent's transcript as it works, see which proposals were kept and which were rejected, and open any candidate to read its diff and its score on each instance. It never writes to the run. [Read the guide](guides/ui.md).
+With `helix ui`, you can watch a run in your browser, live or after it ends. Follow each agent's transcript as it works, see which proposals HELIX kept and which it rejected, and open any candidate to read its diff and its score on each instance. The dashboard only reads the run, so it's safe to open mid-run. The [dashboard guide](guides/ui.md) walks through each view.
 
 <div class="helix-ui" markdown>
 <video class="ui-light" src="assets/ui/helix-ui-tour-light.mp4" poster="assets/ui/helix-ui-light.png" aria-label="helix ui on a live eterna100 RNA design run" width="1440" height="900" autoplay loop muted playsinline></video>
