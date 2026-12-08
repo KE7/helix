@@ -1,6 +1,6 @@
 # eterna100
 
-HELIX evolves an RNA sequence designer on the Eterna100-V2 benchmark. In one
+With this example, HELIX evolves an RNA sequence designer for the Eterna100-V2 benchmark. In one
 49-minute run with `gpt-6-luna`, OpenAI's lowest-priced GPT-6 model, the
 designer went from 6 to 32–33 of 50 held-out puzzles at 8 seconds per puzzle,
 on par with the published SentRNA (33) and LEARNA (34). See

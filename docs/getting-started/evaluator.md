@@ -1,6 +1,6 @@
 # Writing an evaluator
 
-The evaluator is the one piece of code you write for HELIX. HELIX runs it in each candidate's worktree and reads one line from its output: the score, plus feedback the next mutation can learn from.
+You provide an evaluator; HELIX handles the search. The evaluator scores a candidate on each example and returns, with each score, `side_info`: GEPA's Actionable Side Information (ASI), diagnostic feedback that serves as the text-optimization analogue of a gradient. HELIX puts it in the next mutation's prompt, so the agent knows what to fix. HELIX runs the evaluator on every candidate and reads one `HELIX_RESULT=` line from its output.
 
 !!! note "The contract"
     - Print exactly **one** line that starts with `HELIX_RESULT=`, followed by a JSON list with one entry per example, in the order of `helix_batch.json`. Each entry is a score or a `[score, side_info]` pair.

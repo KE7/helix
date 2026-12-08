@@ -1,8 +1,7 @@
 # circle_packing
 
-optimize_anything's circle-packing experiment, run by HELIX. Pack 26
-non-overlapping circles inside the unit square so as to maximize the sum of
-their radii.
+With this example, you can rerun optimize_anything's circle-packing experiment with HELIX: pack 26 non-overlapping
+circles inside the unit square to maximize the sum of their radii.
 
 The experiment is GEPA's own: the seed, the candidate interface, the scoring,
 the refiner and the budget come from

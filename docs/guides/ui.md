@@ -1,6 +1,6 @@
 # Live dashboard
 
-`helix ui` shows a run in your browser. Start it in the project directory, during a run or after it:
+With `helix ui`, you can watch a run in your browser, live or after it ends. Start it in the project directory:
 
 ```console
 $ helix ui
@@ -8,8 +8,8 @@ HELIX UI for my-project: http://127.0.0.1:8790/#token=Ux3kQ9vN2pLm7RtA5yWc8dEf1H
 Read-only. Press Ctrl+C to stop.
 ```
 
-It reads `helix.toml` and `.helix/`, plus the agents' session files for live transcripts, and never writes to any of
-them. Before the first run it shows the configured loop. Its flags are in the
+The dashboard only reads `helix.toml`, `.helix/` and the agents' session files, so it is safe to open during a run.
+Before the first run it shows the loop you configured. Its flags are in the
 [CLI reference](../reference/cli.md#helix-ui-options).
 
 ![The helix ui dashboard during a run: header numbers, the helix progress chart, the loop with live numbers, run health, and the current generation's agents with a live transcript](../assets/ui/helix-ui-light.png#only-light)

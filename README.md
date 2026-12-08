@@ -40,7 +40,7 @@ HELIX is an evolutionary reflective optimizer based on the core algorithm in GEP
 
 ## Watch the search live
 
-With `helix ui`, you can watch a run in your browser, live or after it ends. Follow each agent's transcript as it works, see which proposals HELIX kept and which it rejected, and open any candidate to read its diff and its score on each instance. The dashboard only reads the run, so it's safe to open mid-run. The [dashboard guide](https://ke7.github.io/helix/guides/ui.html) walks through each view.
+With `helix ui`, you can watch a run in your browser, live or after it ends. Follow each agent's transcript as it works, see which proposals HELIX kept and which it rejected, and open any candidate to read its diff and its score on each instance. The dashboard only reads the run, so it is safe to open during a run. The [dashboard guide](https://ke7.github.io/helix/guides/ui.html) walks through each view.
 
 <p align="center">
 <picture>

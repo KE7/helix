@@ -1,8 +1,8 @@
 # Timing trace
 
-Every `helix evolve` and `helix resume` appends a timing trace to
-`.helix/timing.jsonl`; there is nothing to turn on. `helix timing` reads it.
-Here it is on a 10-generation run of the circle-packing example with one proposal per generation, so 11
+HELIX records where every run's time goes, so you can see whether the agent, the evaluator or something else is
+slowing the search. There is nothing to turn on: every `helix evolve` and `helix resume` appends to
+`.helix/timing.jsonl`, and `helix timing` summarizes it. Here it is on a 10-generation run of the circle-packing example with one proposal per generation, so 11
 candidates counting the seed, and Codex `gpt-6-luna` as the mutation agent:
 
 ```console

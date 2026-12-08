@@ -26,7 +26,7 @@ On ManiSkill 3, one HELIX mutation by Claude Sonnet 5.5 rewrote a Franka Panda s
 
 ## Watch the search live
 
-With `helix ui`, you can watch a run in your browser, live or after it ends. Follow each agent's transcript as it works, see which proposals HELIX kept and which it rejected, and open any candidate to read its diff and its score on each instance. The dashboard only reads the run, so it's safe to open mid-run. The [dashboard guide](guides/ui.md) walks through each view.
+With `helix ui`, you can watch a run in your browser, live or after it ends. Follow each agent's transcript as it works, see which proposals HELIX kept and which it rejected, and open any candidate to read its diff and its score on each instance. The dashboard only reads the run, so it is safe to open during a run. The [dashboard guide](guides/ui.md) walks through each view.
 
 <div class="helix-ui" markdown>
 <video class="ui-light" src="assets/ui/helix-ui-tour-light.mp4" poster="assets/ui/helix-ui-light.png" aria-label="helix ui on a live eterna100 RNA design run" width="1440" height="900" autoplay loop muted playsinline></video>

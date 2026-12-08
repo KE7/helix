@@ -1,5 +1,11 @@
 # How HELIX works
 
+HELIX evolves your repository the way GEPA's optimize_anything evolves text. It keeps a Pareto frontier of the best
+candidates, asks a coding agent to improve one of them, and keeps the change only if your evaluator says it helped.
+Rather than optimizing one text component via reflection LLM calls, HELIX evolves multi-file repositories via
+multi-turn tool-enabled coding agents. This page defines the terms the rest of the docs use and walks through one
+generation.
+
 ## Terms
 
 | Term | Meaning |

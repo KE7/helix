@@ -1,6 +1,6 @@
 # Showcase
 
-Papers, projects and examples built with HELIX. Every number on this page comes from a public paper or from a recorded run in this repository.
+Papers, projects and examples built with HELIX.
 
 Using HELIX in a paper or project? [Open a pull request](https://github.com/KE7/helix/pulls) to add it here.
 

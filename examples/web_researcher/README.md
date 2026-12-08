@@ -1,7 +1,7 @@
 # web_researcher
 
-HELIX evolves a small question-answering agent for software-engineering questions whose answers change over time,
-such as the latest version of a package.
+With this example, HELIX evolves a small question-answering agent for software-engineering questions whose answers
+change over time, such as the latest version of a package.
 
 ## The task
 
