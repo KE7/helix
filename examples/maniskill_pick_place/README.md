@@ -2,11 +2,10 @@
 
 ## Problem
 
-Tabletop manipulation on [ManiSkill 3](https://maniskill.ai) with a Franka
-Panda. HELIX evolves a multi-file `solver/` package (a task router plus one
-routine per task family) built on four primitives: `get_observation`,
-`move_to`, `open_gripper`, and `close_gripper`. Trials are scored by each
-environment's shaped reward and success check.
+With this example, HELIX evolves the control code for a Franka Panda arm on [ManiSkill 3](https://maniskill.ai)
+tabletop tasks. The candidate is a multi-file `solver/` package (a task router plus one routine per task family)
+built on four primitives: `get_observation`, `move_to`, `open_gripper`, and `close_gripper`. Each trial is scored by
+its environment's shaped reward and success check.
 
 Instance ids are `<family>__<trial>`. The id seeds `env.reset`, so
 `pickcube__3` starts from the same state on every run.

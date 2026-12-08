@@ -8,7 +8,7 @@ hide:
 
 # Evolve whole codebases with coding agents
 
-HELIX optimizes a whole repository against your evaluator. Each mutation is a multi-turn session of a coding agent, such as Claude Code or Codex, that reads, edits, runs and tests code in its own git worktree before HELIX scores the result. Candidates are kept on an instance-level Pareto frontier, so a program that is best on any one case survives. The search loop comes from GEPA's [optimize_anything](https://doi.org/10.1145/3786335.3813167).
+HELIX is an evolutionary reflective optimizer based on the core algorithm in GEPA's [optimize_anything](https://doi.org/10.1145/3786335.3813167). With HELIX, you can evolve whole multi-file repositories using coding agents, such as Claude Code or Codex. Given a simple evaluator, HELIX guides your agents to read, edit, run and test evolved code. Over time, HELIX keeps every candidate that is the best on at least one aspect you're measuring, thus providing a Pareto frontier of successful candidates.
 
 [Get started](getting-started/quickstart.md){ .md-button .md-button--primary } [See the results](showcase.md){ .md-button }
 
@@ -22,11 +22,11 @@ HELIX optimizes a whole repository against your evaluator. Each mutation is a mu
 
 </div>
 
-One HELIX mutation by Claude Sonnet 5.5 rewrote a Franka Panda solver package on ManiSkill 3: validation went from 0.064 to 1.0, and the evolved package solves all 141 train, validation and held-out trials. The videos show validation trial 26 of each task, with the wrist camera in the top left. [Read the write-up](experiments/maniskill-pick-place.md).
+On ManiSkill 3, one HELIX mutation by Claude Sonnet 5.5 rewrote a Franka Panda solver package. Validation went from 0.064 to 1.0, and the evolved solver succeeds on all 141 train, validation and held-out trials. The videos show validation trial 26 of each task, with the wrist camera in the top left. [Read the write-up](experiments/maniskill-pick-place.md).
 
 ## Watch the search live
 
-`helix ui` opens a live dashboard of a run in your browser: the best score generation by generation, each agent at work with its transcript streaming, the lineage of every proposal and the path from the seed to the best candidate, and every candidate's diff, weakest cases and evaluator feedback. The loop is drawn inside its isolation boundaries, so a sandbox setting you did not intend stands out. The dashboard only reads the run; for a run on another machine, forward one port over SSH. [Read the guide](guides/ui.md).
+With `helix ui`, you can watch a run in your browser, live or after it ends. Follow each agent's transcript as it works, see which proposals HELIX kept and which it rejected, and open any candidate to read its diff and its score on each instance. The dashboard only reads the run, so it is safe to open during a run. The [dashboard guide](guides/ui.md) walks through each view.
 
 <div class="helix-ui" markdown>
 <video class="ui-light" src="assets/ui/helix-ui-tour-light.mp4" poster="assets/ui/helix-ui-light.png" aria-label="helix ui on a live eterna100 RNA design run" width="1440" height="900" autoplay loop muted playsinline></video>
