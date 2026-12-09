@@ -406,25 +406,20 @@ def test_resume_preserves_cache_and_discovery_across_saves(tmp_path: Path) -> No
 
 
 # ---------------------------------------------------------------------------
-# val_stage_size disabled → save_state on-disk format is GEPA-aligned
+# Serialized state schema
 # ---------------------------------------------------------------------------
 
 
-def test_state_json_keys_when_val_stage_disabled(tmp_path: Path) -> None:
-    """The CORE INVARIANT: when val_stage_size is None/0 the persisted state
-    contains the same fields as a baseline GEPA-aligned save.
-
-    Audit ref: D1 — the on-disk schema must be stable so a GEPA-baseline
-    state file produced by the previous HELIX (no val_stage_size) still
-    round-trips after the schema additions land.  This test pins the exact
-    set of keys we write so any future divergence shows up loudly.
-    """
+def test_state_json_keys(tmp_path: Path) -> None:
+    """Pin the exact set of keys written by the current state schema."""
     state = _make_full_state()
     save_state(state, tmp_path)
     raw = json.loads((tmp_path / ".helix" / "state.json").read_text())
     expected_keys = {
         "schema_version",
         "generation",
+        "completed_generation",
+        "pending_validation",
         "frontier",
         "instance_scores",
         "budget",

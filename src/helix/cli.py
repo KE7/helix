@@ -1365,9 +1365,9 @@ def attempts_cmd(
     help="Project root directory (defaults to current working directory).",
 )
 def resume(config_path: str, project_dir: Path | None) -> None:
-    """Resume from the last completed generation of an evolution run.
+    """Continue an interrupted evolution run.
 
-    In-flight proposal batches are reconciled rather than resumed slot-by-slot.
+    Committed mutations with matching receipts resume at their unfinished validation stage.
     """
     # NOTE: ``resume`` deliberately does NOT expose ``--effort`` (or other
     # agent-config overrides). Switching reasoning effort mid-run would

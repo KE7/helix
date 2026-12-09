@@ -7,6 +7,8 @@ Covers:
 
 from __future__ import annotations
 
+import json
+import subprocess
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -117,6 +119,272 @@ def test_state_saved_before_crash(tmp_path: Path) -> None:
     assert loaded is not None, "Could not load state after crash"
     # The seed was evaluated successfully so it should be in the frontier
     assert "g0-s0" in loaded.frontier, "Seed should be in frontier after successful seed eval"
+
+
+@pytest.mark.parametrize(
+    ("interrupt_at", "mismatch"),
+    [
+        ("tail", None),
+        ("publication", None),
+        ("tail", "context"),
+        ("tail", "parent"),
+        ("tail", "sample"),
+        ("tail", "passthrough"),
+        ("mutation", None),
+        ("gate", None),
+    ],
+)
+def test_restart_committed_mutation(tmp_path, monkeypatch, interrupt_at, mismatch):
+    """Run the actual proposal and resume paths using committed git worktrees."""
+    from helix import evolution
+    from helix.config import DatasetConfig, EvolutionConfig, EvaluatorConfig, HelixConfig
+    from helix.population import EvalResult
+    from helix.worktree import clone_candidate, helix_git_env
+
+    def git(worktree, *args):
+        return subprocess.check_output(["git", "-C", str(worktree), *args], text=True).strip()
+
+    for key, value in helix_git_env().items():
+        monkeypatch.setenv(key, value)
+    git(tmp_path, "init", "-q")
+    (tmp_path / "solver.txt").write_text("parent\n")
+    git(tmp_path, "add", "solver.txt")
+    git(tmp_path, "commit", "-qm", "seed")
+    base_dir = tmp_path / ".helix"
+    child_id = "g1-s1"
+    child_tree = base_dir / "worktrees" / child_id
+    monkeypatch.setenv("GPU_ID", "0")
+    config = HelixConfig(
+        objective="Improve score",
+        evaluator=EvaluatorConfig(command="echo score"),
+        dataset=DatasetConfig(train_size=14, val_size=210),
+        evolution=EvolutionConfig(
+            max_generations=1, minibatch_size=14, val_stage_size=45, cache_evaluation=False,
+        ),
+        env={"LIBRARY_SNAPSHOT": "library-a"},
+        passthrough_env=["GPU_ID"],
+    )
+
+    mutations = []
+    evaluations = []
+    interrupted = False
+
+    def mutate(parent, new_id, base_dir, **kwargs):
+        child = clone_candidate(parent, new_id, base_dir)
+        mutations.append(new_id)
+        (Path(child.worktree_path) / "solver.txt").write_text(f"child {len(mutations)}\n")
+        if not interrupted and interrupt_at == "mutation":
+            raise KeyboardInterrupt("restart")
+        return child
+
+    def evaluate(candidate, config, *, split, instance_ids, evaluation_phase):
+        evaluations.append((candidate.id, split, len(instance_ids)))
+        if not interrupted and interrupt_at == "tail" and evaluations[-1] == (child_id, "val", 165):
+            raise KeyboardInterrupt("restart")
+        score = 0.1 if candidate.id == "g0-s0" else 0.2
+        # A lower tail score proves the staged gate alone decides admission.
+        if len(instance_ids) == 165:
+            score = 0.0
+        return EvalResult(
+            candidate_id=candidate.id, scores={}, asi={},
+            instance_scores={eid: score for eid in instance_ids},
+        )
+
+    save_evaluation = evolution._save_evaluation
+    snapshot = evolution.snapshot_candidate
+
+    def snapshot_child(candidate, message):
+        if not interrupted and interrupt_at == "gate" and candidate.id == child_id:
+            raise KeyboardInterrupt("restart")
+        return snapshot(candidate, message)
+
+    def publish(base_dir, result):
+        if not interrupted and interrupt_at == "publication" and result.candidate_id == child_id:
+            raise KeyboardInterrupt("restart")
+        save_evaluation(base_dir, result)
+
+    monkeypatch.setattr(evolution, "mutate", mutate)
+    monkeypatch.setattr(evolution, "run_evaluator", evaluate)
+    monkeypatch.setattr(evolution, "_save_evaluation", publish)
+    monkeypatch.setattr(evolution, "snapshot_candidate", snapshot_child)
+    with pytest.raises(KeyboardInterrupt, match="restart"):
+        evolution.run_evolution(config, tmp_path, base_dir)
+
+    state = load_state(tmp_path)
+    assert state is not None
+    assert state.completed_generation == 0
+    assert state.frontier == ["g0-s0"]
+    assert child_tree.is_dir()
+    child_sha = git(child_tree, "rev-parse", "HEAD")
+    if interrupt_at == "gate":
+        # Seed validation plus the parent and child minibatches, saved before gating.
+        assert state.budget.evaluations == 210 + 2 * 14
+    if interrupt_at in ("mutation", "gate"):
+        assert state.pending_validation == {}
+    else:
+        assert state.generation == 1
+        checkpoint = state.pending_validation[child_id]
+        receipt = checkpoint["receipt"]
+        assert receipt["child_sha"] == child_sha
+        assert receipt["parent_id"] == "g0-s0"
+        assert set(receipt["sample"]["ids"]) == {str(i) for i in range(14)}
+        assert receipt["sample"]["parent_scores"] == [0.1] * 14
+        assert receipt["sample"]["child_scores"] == [0.2] * 14
+        assert set(checkpoint["results"]) == (
+            {"stage", "tail"} if interrupt_at == "publication" else {"stage"}
+        )
+    if mismatch == "context":
+        config = config.model_copy(update={"env": {"LIBRARY_SNAPSHOT": "library-b"}})
+    elif mismatch == "passthrough":
+        monkeypatch.setenv("GPU_ID", "1")
+    elif mismatch == "parent":
+        parent_eval = base_dir / "evaluations" / "g0-s0.json"
+        payload = json.loads(parent_eval.read_text())
+        payload["instance_scores"]["0"] = 0.15
+        parent_eval.write_text(json.dumps(payload))
+    elif mismatch == "sample":
+        state.pending_validation[child_id]["receipt"]["sample"]["ids"][0] = "unknown"
+        save_state(state, tmp_path)
+
+    interrupted = True
+    evaluations.clear()
+    with patch.object(evolution, "remove_worktree", wraps=evolution.remove_worktree) as remove:
+        evolution.run_evolution(config, tmp_path, base_dir)
+
+    final = load_state(tmp_path)
+    assert final is not None
+    assert final.generation == final.completed_generation == 1
+    assert final.frontier == ["g0-s0", child_id]
+    assert final.pending_validation == {}
+    assert len(final.instance_scores[child_id]) == 210
+    if mismatch in ("context", "parent", "sample") or interrupt_at in ("mutation", "gate"):
+        remove.assert_called_once()
+        assert mutations == [child_id, child_id]
+        assert evaluations == [
+            ("g0-s0", "train", 14), (child_id, "train", 14),
+            (child_id, "val", 45), (child_id, "val", 165),
+        ]
+    else:
+        remove.assert_not_called()
+        assert mutations == [child_id]
+        assert git(child_tree, "rev-parse", "HEAD") == child_sha
+        assert evaluations == ([(child_id, "val", 165)] if interrupt_at == "tail" else [])
+        assert final.budget.evaluations == 210 + 2 * 14 + 45 + 165
+
+
+def test_restart_pxn_batch_mid_validation(tmp_path, monkeypatch):
+    """A P*N batch interrupted in its second child's tail resumes like an uninterrupted run.
+
+    Two parents times two mutations give four children, all gated and
+    receipted before the first is validated.  The interrupt leaves one child
+    on the frontier, one with its stage saved and two untouched.  Resume must
+    keep the first, run only the second's tail, validate the last two in full
+    in sampled order, and run no agent, reaching the reference run's state.
+    """
+    from helix import evolution
+    from helix.config import DatasetConfig, EvolutionConfig, EvaluatorConfig, HelixConfig
+    from helix.population import EvalResult
+    from helix.worktree import clone_candidate, helix_git_env
+
+    def git(worktree, *args):
+        return subprocess.check_output(["git", "-C", str(worktree), *args], text=True).strip()
+
+    for key, value in helix_git_env().items():
+        monkeypatch.setenv(key, value)
+    config = HelixConfig(
+        objective="Improve score",
+        evaluator=EvaluatorConfig(command="echo score"),
+        dataset=DatasetConfig(train_size=14, val_size=210),
+        evolution=EvolutionConfig(
+            max_generations=1, minibatch_size=14, val_stage_size=45, cache_evaluation=False,
+            num_parallel_proposals=2, mutations_per_parent=2,
+        ),
+    )
+    mutations: list[str] = []
+    evaluations: list[tuple[str, str, int]] = []
+    interrupt = {"armed": False, "tails": 0}
+
+    def mutate(parent, new_id, base_dir, **kwargs):
+        child = clone_candidate(parent, new_id, base_dir)
+        mutations.append(new_id)
+        (Path(child.worktree_path) / "solver.txt").write_text(f"{new_id}\n")
+        return child
+
+    def evaluate(candidate, config, *, split, instance_ids, evaluation_phase):
+        evaluations.append((candidate.id, split, len(instance_ids)))
+        if interrupt["armed"] and split == "val" and len(instance_ids) == 165:
+            interrupt["tails"] += 1
+            if interrupt["tails"] == 2:
+                raise KeyboardInterrupt("restart")
+        # Each child scores differently, so frontier order and dominance
+        # depend on the order the children are validated in.
+        slot = 0 if candidate.id == "g0-s0" else int(candidate.id.rsplit("-s", 1)[1])
+        score = 0.0 if len(instance_ids) == 165 else 0.1 + 0.05 * slot
+        return EvalResult(
+            candidate_id=candidate.id, scores={}, asi={},
+            instance_scores={eid: score for eid in instance_ids},
+        )
+
+    monkeypatch.setattr(evolution, "mutate", mutate)
+    monkeypatch.setattr(evolution, "run_evaluator", evaluate)
+
+    def init(root):
+        root.mkdir()
+        git(root, "init", "-q")
+        (root / "solver.txt").write_text("parent\n")
+        git(root, "add", "solver.txt")
+        git(root, "commit", "-qm", "seed")
+        return root / ".helix"
+
+    reference_root = tmp_path / "reference"
+    evolution.run_evolution(config, reference_root, init(reference_root))
+    reference = load_state(reference_root)
+    assert reference is not None
+    children = [cid for cid in reference.instance_scores if cid != "g0-s0"]
+    assert len(children) == 4
+
+    root = tmp_path / "run"
+    base_dir = init(root)
+    mutations.clear()
+    interrupt["armed"] = True
+    with pytest.raises(KeyboardInterrupt, match="restart"):
+        evolution.run_evolution(config, root, base_dir)
+
+    state = load_state(root)
+    assert state is not None
+    assert state.completed_generation == 0
+    assert sorted(mutations) == sorted(children)
+    # Every selected child was receipted before validation, in sampled order.
+    pending = list(state.pending_validation)
+    first = next(cid for cid in state.frontier if cid != "g0-s0")
+    order = [first, *pending]
+    assert sorted(order) == sorted(children)
+    assert [set(state.pending_validation[cid]["results"]) for cid in pending] == [
+        {"stage"}, set(), set(),
+    ]
+    shas = {cid: git(base_dir / "worktrees" / cid, "rev-parse", "HEAD") for cid in order}
+
+    interrupt["armed"] = False
+    mutations.clear()
+    evaluations.clear()
+    with patch.object(evolution, "remove_worktree", wraps=evolution.remove_worktree) as remove:
+        evolution.run_evolution(config, root, base_dir)
+
+    remove.assert_not_called()
+    assert mutations == []
+    assert evaluations == [
+        (order[1], "val", 165),
+        (order[2], "val", 45), (order[2], "val", 165),
+        (order[3], "val", 45), (order[3], "val", 165),
+    ]
+    assert {cid: git(base_dir / "worktrees" / cid, "rev-parse", "HEAD") for cid in order} == shas
+    final = load_state(root)
+    assert final is not None
+    assert final.generation == final.completed_generation == 1
+    assert final.pending_validation == {}
+    assert final.frontier == reference.frontier
+    assert final.instance_scores == reference.instance_scores
+    assert final.budget.evaluations == reference.budget.evaluations
 
 
 # ---------------------------------------------------------------------------

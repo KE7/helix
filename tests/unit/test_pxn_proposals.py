@@ -195,24 +195,15 @@ def _worker_evals(trace: list[str]) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# 1. The default path must not move
+# 1. Validation admission and apply order
 # ---------------------------------------------------------------------------
 
 
-class TestDefaultPathUnchanged:
+class TestDefaultApplyOrder:
     def test_all_improvements_n1_golden_trace(
-        self, tmp_path: Path, all_mocks: dict[str, Any]
+        self, tmp_path: Path, all_mocks: dict[str, Any], mocker: Any
     ) -> None:
-        """Default config (P=2, N=1, all_improvements) keeps its exact ordering.
-
-        Written and pinned against the pre-P×N implementation.  ``P=2`` is
-        used rather than ``P=1`` because it is the smallest configuration in
-        which gate and apply *interleave* across proposals — the exact
-        property the ``best_improvement`` / ``top_k`` strategies had to break
-        and that ``all_improvements`` must keep.  A two-phase
-        gate-all-then-apply-all rewrite of the shared path would reorder this
-        list; that is the regression this test exists to catch.
-        """
+        """Checkpoint both admissions before validating in sampled order."""
         train_path = _write_train_jsonl(tmp_path, n=6)
         seed = _make_candidate("g0-s0")
         all_mocks["create_seed_worktree"].return_value = seed
@@ -220,6 +211,16 @@ class TestDefaultPathUnchanged:
         all_mocks["mutate"].side_effect = lambda **kw: _make_candidate(kw["new_id"])
 
         trace = _install_trace(all_mocks, seed.id)
+        mocker.patch("helix.evolution._worktree_head", side_effect=lambda path: path.name)
+
+        def save_state(state, _project):
+            pending = [
+                f"{cid}={','.join(checkpoint['results']) or 'pending'}"
+                for cid, checkpoint in state.pending_validation.items()
+            ]
+            trace.append("save_state" + (" " + " ".join(pending) if pending else ""))
+
+        all_mocks["save_state"].side_effect = save_state
 
         config = _make_config(train_path, num_parallel_proposals=2)
         run_evolution(config, tmp_path, tmp_path / ".helix")
@@ -229,21 +230,19 @@ class TestDefaultPathUnchanged:
             "frontier g0-s0",
             "save_state",
             "lineage g0-s0<-None",
-            # Proposal 0 is gated *and* fully applied before proposal 1 is
-            # touched.  A gate-all-then-apply-all rewrite would hoist both
-            # lineage writes above both val evals.
+            # The workers' charges, saved before gating.
+            "save_state",
             "lineage g1-s1<-g0-s0",
-            "save_state",
             "snapshot g1-s1",
-            "eval g1-s1 val [0,1,2,3,4,5]",
-            "frontier g1-s1",
-            # Saved as soon as it joins the frontier: state.json, not
-            # evaluations/, is what a resume trusts.
-            "save_state",
             "lineage g1-s2<-g0-s0",
-            "save_state",
             "snapshot g1-s2",
+            "save_state g1-s1=pending g1-s2=pending",
+            "eval g1-s1 val [0,1,2,3,4,5]",
+            "save_state g1-s1=full g1-s2=pending",
+            "frontier g1-s1",
+            "save_state g1-s2=pending",
             "eval g1-s2 val [0,1,2,3,4,5]",
+            "save_state g1-s2=full",
             "frontier g1-s2",
             "save_state",
             "save_state",

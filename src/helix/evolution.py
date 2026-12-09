@@ -14,7 +14,7 @@ import subprocess
 import tempfile
 import threading
 import traceback
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Set
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack
 from dataclasses import replace
@@ -510,48 +510,58 @@ def _remove_lineage_records(lineage_path: Path, candidate_ids: set[str]) -> None
     tmp_path.replace(lineage_path)
 
 
+def _validation_hash(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def _worktree_head(path: Path) -> str | None:
+    if not (path / ".git").exists():
+        return None
+    result = subprocess.run(
+        ["git", "rev-parse", "--verify", "HEAD"],
+        cwd=path, capture_output=True, text=True,
+    )
+    return result.stdout.strip() if result.returncode == 0 else None
+
+
+def _validation_parent_hash(parent: Candidate, result: EvalResult | None) -> str | None:
+    sha = _worktree_head(Path(parent.worktree_path))
+    if sha is None:
+        return None
+    return _validation_hash([sha, result.instance_scores if result else None])
+
+
 def _reconcile_incomplete_attempts_on_resume(
     *,
     state: EvolutionState,
     base_dir: Path,
     worktrees_dir: Path,
     lineage_path: Path,
+    invalid_receipts: Set[str] = frozenset(),
 ) -> bool:
-    """Discard interrupted live attempts so resume restarts that generation.
+    """Keep checkpointed validation and discard other interrupted attempts.
 
-    Resume is generation-granular, not slot-granular: a partially completed
-    batch of ``P = evolution.num_parallel_proposals`` parents and
-    ``N = evolution.mutations_per_parent`` reflective mutations per parent,
-    with up to ``P×N`` proposal slots, is discarded and planned again on the next
-    invocation.  A completed attempt is in the saved frontier (accepted) or
-    has an attempt artifact (rejected).  ``evaluations/<id>.json`` is not a
-    completion marker: it is written before the state save that records the
-    acceptance, so an interrupt between the two leaves an evaluation for a
-    candidate the frontier never received.  GEPA's resume has the same rule
-    in coarser form: ``GEPAEngine.run`` saves ``GEPAState`` once per iteration
-    and an interrupted iteration's programs are simply absent from it.
+    A finished attempt is in the frontier or has a rejection artifact.
+    A pending receipt records admission to validation. HELIX checkpoints
+    there because repo mutations and staged evaluation are expensive.
+    GEPAEngine.run checkpoints GEPAState at iteration boundaries.
 
-    If a lineage entry, or a mutation or merge worktree, still exists with
-    neither marker, HELIX stopped between candidate creation and final result
-    persistence.  Remove those live incomplete attempts, with any evaluation
-    they left behind; historical lineage-only entries without worktrees are
-    left untouched because they may come from older completed runs that
-    predate attempt artifacts.  A rejected attempt whose worktree survived
-    (the interrupt landed during its removal) keeps its record and loses the
-    worktree, unless ``retain_rejected_worktrees`` kept it on purpose.
+    An evaluation alone can survive a crash before frontier insertion.
+    Historical lineage-only entries can predate rejection artifacts and
+    are kept. Finished rejections keep their artifacts and any worktrees
+    deliberately retained for review.
     """
-    if not lineage_path.exists():
-        return False
-
     lineage = load_lineage(lineage_path)
     completed_ids = set(state.frontier)
     attempts_dir = base_dir / "attempts"
     if attempts_dir.exists():
         completed_ids.update(path.stem for path in attempts_dir.glob("*.json"))
 
-    incomplete_ids: set[str] = set()
+    completed_ids.difference_update(invalid_receipts)
+    protected_ids = completed_ids | state.pending_validation.keys()
+    incomplete_ids = set(invalid_receipts)
     for candidate_id, entry in lineage.items():
-        if candidate_id in completed_ids:
+        if candidate_id in protected_ids:
             continue
         if entry.operation not in {"mutate", "mutation", "merge"}:
             continue
@@ -560,7 +570,7 @@ def _reconcile_incomplete_attempts_on_resume(
 
     for wt_path in [*worktrees_dir.glob("g*-s*"), *worktrees_dir.glob("g*-m*")]:
         candidate_id = wt_path.name
-        if candidate_id in completed_ids or candidate_id in lineage:
+        if candidate_id in protected_ids or candidate_id in lineage:
             continue
         if wt_path.is_dir():
             incomplete_ids.add(candidate_id)
@@ -573,7 +583,9 @@ def _reconcile_incomplete_attempts_on_resume(
     if attempts_dir.exists():
         for path in sorted(attempts_dir.glob("*.json")):
             candidate_id = path.stem
-            if candidate_id in state.frontier or not (worktrees_dir / candidate_id).exists():
+            if candidate_id in state.frontier or candidate_id in state.pending_validation:
+                continue
+            if candidate_id in invalid_receipts or not (worktrees_dir / candidate_id).exists():
                 continue
             try:
                 attempt = json.loads(path.read_text()).get("attempt") or {}
@@ -612,7 +624,7 @@ def _reconcile_incomplete_attempts_on_resume(
     interrupted_ids = {
         candidate_id
         for candidate_id in incomplete_ids
-        if _gen_from_id(candidate_id) >= state.generation
+        if not state.pending_validation and _gen_from_id(candidate_id) >= state.generation
     }
 
     for candidate_id in sorted(incomplete_ids):
@@ -631,6 +643,8 @@ def _reconcile_incomplete_attempts_on_resume(
         )
 
     _remove_lineage_records(lineage_path, incomplete_ids)
+    for candidate_id in invalid_receipts:
+        (attempts_dir / f"{candidate_id}.json").unlink(missing_ok=True)
     for candidate_id in incomplete_ids:
         (base_dir / "evaluations" / f"{candidate_id}.json").unlink(missing_ok=True)
         state.instance_scores.pop(candidate_id, None)
@@ -642,12 +656,13 @@ def _reconcile_incomplete_attempts_on_resume(
 
     if not interrupted_ids:
         print_warning(
-            "Removed leftover worktree(s) from earlier generations: "
+            "Removed leftover worktree(s): "
             f"{', '.join(sorted(incomplete_ids))}."
         )
         return True
 
     first_generation = min(_gen_from_id(candidate_id) for candidate_id in interrupted_ids)
+    (base_dir / "skips" / f"g{first_generation}.json").unlink(missing_ok=True)
     first_counter = min(_proposal_counter_from_id(candidate_id) for candidate_id in interrupted_ids)
     completed_counters = [
         _proposal_counter_from_id(candidate_id)
@@ -657,6 +672,7 @@ def _reconcile_incomplete_attempts_on_resume(
     max_completed_counter = max(completed_counters, default=0)
     state.mutation_counter = max(max_completed_counter, first_counter - 1)
     budget_api.set_generation(state, max(0, first_generation - 1))
+    state.completed_generation = state.generation
     print_warning(
         "Removed incomplete attempt(s) from prior interruption: "
         f"{', '.join(sorted(incomplete_ids))}. The next resume will retry "
@@ -2177,6 +2193,16 @@ def _run_evolution_impl(
         baseline_root=project_root,
         project_root=project_root,
     )
+    validation_context_hash = _validation_hash({
+        "evaluator": config.evaluator.model_dump(mode="json"),
+        "protected_files": current_root_manifest,
+        # Fixed values from helix.toml, such as a pinned library snapshot.
+        # passthrough_env values (GPU ids, tokens) may change between restarts.
+        "environment": config.env,
+        "train_ids": train_loader.all_ids() if train_loader is not None else None,
+        "val_ids": full_val_example_ids,
+        "stage_ids": stage_val_example_ids,
+    })
     if current_root_manifest and current_root_manifest != evaluator_manifest:
         if evaluator_manifest is not None:
             print_warning(
@@ -2257,13 +2283,6 @@ def _run_evolution_impl(
                 "Config hash differs from the saved state; resuming with the current "
                 "config while keeping the existing frontier and history."
             )
-        if _reconcile_incomplete_attempts_on_resume(
-            state=state,
-            base_dir=base_dir,
-            worktrees_dir=worktrees_dir,
-            lineage_path=lineage_path,
-        ):
-            _save_state(state)
         # Reconstruct in-memory frontier from persisted evaluations
         for cid in state.frontier:
             result = _load_evaluation(base_dir, cid)
@@ -2280,6 +2299,34 @@ def _run_evolution_impl(
                 )
                 candidates[cid] = cand
                 frontier.add(cand, result)
+        invalid_receipts: set[str] = set()
+        for cid, checkpoint in state.pending_validation.items():
+            receipt = checkpoint["receipt"]
+            parent_id = receipt["parent_id"]
+            parent = candidates.get(parent_id)
+            if (
+                _gen_from_id(cid) != state.generation
+                or receipt["context_hash"] != validation_context_hash
+                or receipt["sample_hash"] != _validation_hash(receipt["sample"])
+                or parent is None
+                or receipt["parent_hash"] != _validation_parent_hash(
+                    parent, frontier.get_result(parent_id)
+                )
+                or receipt["child_sha"] != _worktree_head(worktrees_dir / cid)
+            ):
+                # Retry the batch under a single scoring context.
+                invalid_receipts = set(state.pending_validation)
+                state.pending_validation.clear()
+                print_warning("Validation receipt no longer matches the run; retrying the generation.")
+                break
+        if _reconcile_incomplete_attempts_on_resume(
+            state=state,
+            base_dir=base_dir,
+            worktrees_dir=worktrees_dir,
+            lineage_path=lineage_path,
+            invalid_receipts=invalid_receipts,
+        ):
+            _save_state(state)
         _sync_frontier_state()
 
     # ------------------------------------------------------------------
@@ -2428,7 +2475,6 @@ def _run_evolution_impl(
         frontier=frontier,
         config_evolution=config.evolution,
     ) as live, ExitStack() as generation_span:
-        start_gen = state.generation + 1
         # GEPA parity: discovery-based merge trigger.  merges_due increments
         # when a new candidate is accepted to the frontier.
         merges_due = 0
@@ -2441,8 +2487,219 @@ def _run_evolution_impl(
         # Mutation counters for display
         mutations_attempted = 0
         mutations_accepted = 0
+        validation_units = len(stage_val_example_ids) + (len(full_val_example_ids) or 1)
 
-        gen = start_gen - 1
+        def _record_sibling(
+            parent_id: str,
+            child: Candidate,
+            train_score: float | None,
+            *,
+            accepted: bool,
+        ) -> None:
+            """Record one evaluated child under the parent it came from.
+
+            Called wherever a child's fate is decided and written down —
+            the same places that write ``evaluations/`` or ``attempts/``.
+            A rejected child matters as much as a kept one here: it is the
+            half of the record that stops the next attempt on this parent
+            re-proposing an approach already known to lose.
+
+            ``child.summary`` was read back in ``mutate`` while the
+            worktree still existed, so this works even for a child whose
+            worktree has since been removed.
+
+            The history reaches the mutation prompt and uses the train gate score.
+            GEPA's ``ReflectiveMutationProposer.propose`` shows the
+            reflection step the train minibatch.
+            """
+            if not config.evolution.sibling_history:
+                return
+            append_child(
+                state.sibling_history,
+                parent_id,
+                child_id=child.id,
+                score=train_score,
+                accepted=accepted,
+                summary=child.summary,
+            )
+
+        def _apply_proposal(child: Candidate, parent_id: str, train_score: float) -> None:
+            """Validate an admitted mutation and apply its existing frontier rule."""
+            nonlocal merges_due, last_iter_found_new_program, mutations_accepted
+
+            checkpoint = state.pending_validation.get(child.id)
+            results = checkpoint["results"] if checkpoint is not None else {}
+            parent_result = frontier.get_result(parent_id)
+
+            def _save_validation_result(phase: str, result: EvalResult) -> None:
+                if checkpoint is not None:
+                    results[phase] = result.to_dict()
+                    # The same atomic write saves the result and its budget charge.
+                    save_state(state, project_root)
+
+            def _finish_validation() -> None:
+                if checkpoint is not None:
+                    del state.pending_validation[child.id]
+                    if not state.pending_validation:
+                        state.completed_generation = state.generation
+
+            def _validate_partition(
+                phase: str, ids: list[str], source: str, evaluation_phase: str | None = None,
+            ) -> EvalResult:
+                if phase in results:
+                    return EvalResult.from_dict(results[phase])
+                result, calls = _cached_evaluate_batch(
+                    child, ids, None, config, "val", project_root, evaluation_phase=evaluation_phase,
+                )
+                result.candidate_id = child.id
+                budget_api.charge_evaluation(
+                    state, num_actual_examples=calls, candidate_id=child.id, split="val", source=source,
+                )
+                _save_validation_result(phase, result)
+                return result
+
+            # --- Staged val gate ------------------------------------------
+            use_val_stage_gate = _has_example_scores(
+                parent_result, stage_val_example_ids
+            )
+            stage_result: EvalResult | None = None
+            if stage_val_example_ids and use_val_stage_gate:
+                set_phase(HelixPhase.VAL_EVALUATION)
+                stage_result = _validate_partition(
+                    "stage", list(stage_val_example_ids), "mutation_val_stage", "val_stage",
+                )
+                assert parent_result is not None
+                _stage_before = _scores_for_example_ids(parent_result, stage_val_example_ids)
+                _stage_after = _scores_for_example_ids(stage_result, stage_val_example_ids)
+                if not judge_acceptance(
+                    acceptance, _stage_before, _stage_after
+                ).accepted:
+                    _save_attempt_result(
+                        base_dir, stage_result,
+                        status="rejected", reason="val_stage",
+                        parent_id=parent_id, generation=state.generation,
+                        stage="val_stage", example_ids=list(stage_val_example_ids),
+                        retained=retain_rejected,
+                    )
+                    _record_sibling(parent_id, child, train_score, accepted=False)
+                    if checkpoint is not None:
+                        _finish_validation()
+                        _save_state(state)
+                    TRACE.emit(
+                        EventType.ACCEPT_DECISION, candidate_id=child.id,
+                        decision="reject_stage", example_ids=list(stage_val_example_ids),
+                        score=float(sum(_stage_after)),
+                    )
+                    print_warning(
+                        f"Val stage: {child.id} rejected on first "
+                        f"{len(stage_val_example_ids)} val ids "
+                        f"(sum {sum(_stage_after):.4f} vs parent "
+                        f"{sum(_stage_before):.4f}) "
+                        f"-- {_rejected_suffix(retain_rejected)}."
+                    )
+                    _discard_rejected(
+                        child,
+                        label="val-stage-rejected candidate",
+                        retain=retain_rejected,
+                    )
+                    del candidates[child.id]
+                    return
+
+                TRACE.emit(
+                    EventType.ACCEPT_DECISION, candidate_id=child.id,
+                    decision="accept_stage", example_ids=list(stage_val_example_ids),
+                    score=float(sum(_stage_after)),
+                )
+                print_info(
+                    f"Val stage: {child.id} passed on first {len(stage_val_example_ids)} "
+                    f"val ids (sum {sum(_stage_after):.4f} vs parent "
+                    f"{sum(_stage_before):.4f}); promoting to full val."
+                )
+
+            # --- Val evaluation -------------------------------------------
+            set_phase(HelixPhase.VAL_EVALUATION)
+            if stage_result is not None:
+                stage_ids = list(stage_val_example_ids)
+                stage_id_set = set(stage_ids)
+                tail_ids = [eid for eid in full_val_example_ids if eid not in stage_id_set]
+                if not tail_ids:
+                    val_result = stage_result
+                else:
+                    tail_result = _validate_partition("tail", tail_ids, "mutation_full_val_batch")
+                    val_result = _merge_partitioned_evaluations(
+                        child, list(full_val_example_ids), stage_result, stage_ids,
+                        tail_result, tail_ids,
+                    )
+            elif "full" in results:
+                val_result = EvalResult.from_dict(results["full"])
+            else:
+                val_result = _run_full_val_eval(
+                    child,
+                    state,
+                    full_val_example_ids=full_val_example_ids,
+                    minibatch_cache=minibatch_cache,
+                    eval_cache=eval_cache,
+                    config=config,
+                    project_root=project_root,
+                    source_batch="mutation_full_val_batch",
+                    source_single="mutation_full_val",
+                )
+                _save_validation_result("full", val_result)
+
+            # --- Update frontier ------------------------------------------
+            set_phase(HelixPhase.PARETO_UPDATE)
+            _save_evaluation(base_dir, val_result)
+            _record_sibling(parent_id, child, train_score, accepted=True)
+            frontier.add(child, val_result)
+            decision(child.id, accepted=True, reason="mutation")
+            _sync_frontier_state()
+            state.instance_scores[child.id] = val_result.instance_scores
+            # GEPA parity (rng-state-persist audit C/§3): record per-program
+            # discovery budget at the moment the child enters the frontier.
+            # Mirrors GEPA's ``update_state_with_new_program``
+            # (``core/state.py``).
+            budget_api.record_discovery_budget(state, child.id)
+            _finish_validation()
+            _save_state(state)
+            TRACE.emit(
+                EventType.FRONTIER_UPDATE,
+                candidate_id=child.id,
+                score=val_result.aggregate_score(),
+            )
+            # GEPA parity (Fix 7): accepting a new program increments merges_due.
+            if (
+                config.evolution.merge_enabled
+                and state.total_merge_invocations
+                < config.evolution.max_merge_invocations
+            ):
+                merges_due += 1
+            last_iter_found_new_program = True
+
+            mutations_accepted += 1
+            live.update(
+                mutations_attempted=mutations_attempted,
+                mutations_accepted=mutations_accepted,
+            )
+
+        gen = state.generation
+        if state.pending_validation:
+            resume_guard = budget_api.begin_batch_budget_guard(
+                state, max_in_flight_evaluations=len(state.pending_validation) * validation_units,
+            )
+            with span("generation", generation=gen):
+                for cid, checkpoint in list(state.pending_validation.items()):
+                    receipt = checkpoint["receipt"]
+                    child = Candidate(
+                        id=cid, worktree_path=str(worktrees_dir / cid), branch_name=f"helix/{cid}",
+                        generation=gen, parent_id=receipt["parent_id"],
+                        parent_ids=[receipt["parent_id"]], operation="mutate",
+                        summary=receipt["summary"],
+                    )
+                    candidates[cid] = child
+                    mutations_attempted += 1
+                    print_info(f"Resuming validation of {cid} in generation {gen}.")
+                    _apply_proposal(child, receipt["parent_id"], receipt["train_score"])
+            budget_api.enforce_batch_budget_guard(state, resume_guard)
         while gen < config.evolution.max_generations:
             # GEPA parity: ScoreThresholdStopper (utils/stop_condition.py),
             # which GEPAEngine.run checks before each iteration, stops once
@@ -2483,6 +2740,7 @@ def _run_evolution_impl(
             live.current_usage = UsageStats()
             live.update(phase=f"Starting Generation {gen}")
 
+            state.completed_generation = gen - 1
             budget_api.set_generation(state, gen)
             # GEPA parity (mirrors GEPA incrementing its own iteration
             # counter unconditionally at the top of
@@ -3002,6 +3260,7 @@ def _run_evolution_impl(
                 # (triplet None, pair already attempted, overlap fail, merge op
                 # failure, tamper reject) we drop into reflective mutation below.
                 if merge_attempted:
+                    state.completed_generation = gen
                     _save_state(state)
                     continue
 
@@ -3085,10 +3344,7 @@ def _run_evolution_impl(
                 )
                 for _context in presample_contexts
             )
-            _batch_in_flight_units += _selected_capacity * (
-                len(stage_val_example_ids)
-                + (len(full_val_example_ids) if full_val_example_ids else 1)
-            )
+            _batch_in_flight_units += _selected_capacity * validation_units
             _batch_budget_guard = budget_api.begin_batch_budget_guard(
                 state, max_in_flight_evaluations=_batch_in_flight_units
             )
@@ -3173,6 +3429,9 @@ def _run_evolution_impl(
                         ),
                     )
             live.update(mutations_attempted=mutations_attempted)
+            # Save the charges now: gating can run a full train evaluation per
+            # child, and a stop there must not lose what the batch already spent.
+            save_state(state, project_root)
 
             # ---- Step 3: Sequential acceptance (sampling order) ----
             # Read worker results in pre-sampling order.  Budget mutations, lineage
@@ -3183,50 +3442,11 @@ def _run_evolution_impl(
             # The step is split in two halves.  ``_gate_proposal`` records
             # lineage and runs the acceptance gate (the slot's spend was
             # charged above); ``_apply_proposal`` runs the val stages and
-            # inserts into the frontier.  ``best_improvement`` and ``top_k``
-            # cannot decide anything until every proposal in the batch has
-            # been gated, so they need the halves to be separable.  ``all_improvements``
-            # still runs them interleaved per proposal — see the driver below.
+            # inserts into the frontier. Persist selected proposals before applying them.
 
-            _last_eval_result: "EvalResult | None" = None
             _gen_skip_records: "list[dict[str, Any]]" = []
             semantic_skip_count = 0
             retryable_semantic_skip_count = 0
-
-            def _record_sibling(
-                parent_id: str,
-                child: Candidate,
-                result: "EvalResult | None",
-                *,
-                accepted: bool,
-            ) -> None:
-                """Record one evaluated child under the parent it came from.
-
-                Called wherever a child's fate is decided and written down —
-                the same places that write ``evaluations/`` or ``attempts/``.
-                A rejected child matters as much as a kept one here: it is the
-                half of the record that stops the next attempt on this parent
-                re-proposing an approach already known to lose.
-
-                ``child.summary`` was read back in ``mutate`` while the
-                worktree still existed, so this works even for a child whose
-                worktree has since been removed.
-
-                ``result`` is always the child's train gate result, never a
-                val result: the history reaches the mutation prompt, and
-                GEPA's ``ReflectiveMutationProposer.propose`` shows the
-                reflection step only the train minibatch.
-                """
-                if not config.evolution.sibling_history:
-                    return
-                append_child(
-                    state.sibling_history,
-                    parent_id,
-                    child_id=child.id,
-                    score=None if result is None else result.aggregate_score(),
-                    accepted=accepted,
-                    summary=child.summary,
-                )
 
             def _gate_proposal(
                 _p_idx: int, wr: "ProposalResult | None"
@@ -3238,7 +3458,6 @@ def _run_evolution_impl(
                 (empty slot, skip-perfect, mutation failure, tamper, a child
                 eval that raised, or a gate rejection).
                 """
-                nonlocal _last_eval_result
                 nonlocal semantic_skip_count, retryable_semantic_skip_count
 
                 if wr is None:
@@ -3330,10 +3549,6 @@ def _run_evolution_impl(
                         files_changed=changed_files(child, _parent),
                     ),
                 )
-                # Save state BEFORE snapshot so that if the commit crashes
-                # (e.g. empty-commit), state is already persisted and resume
-                # can skip re-doing this mutation.
-                _save_state(state)
                 snapshot_candidate(child, f"helix: mutate {child.id}")
 
                 # --- Gating evaluation ----------------------------------------
@@ -3350,7 +3565,6 @@ def _run_evolution_impl(
                 ):
                     # (a) Minibatch path: child eval result already in worker result
                     gating_result = wr.child_eval_result
-                    _last_eval_result = gating_result
 
                     # Apply the configured acceptance criterion on the
                     # per-instance score vectors (GEPA §5.1).
@@ -3390,7 +3604,7 @@ def _run_evolution_impl(
                             retained=retain_rejected,
                         )
                         _record_sibling(
-                            _parent.id, child, gating_result, accepted=False
+                            _parent.id, child, gating_result.aggregate_score(), accepted=False
                         )
                         TRACE.emit(
                             EventType.ACCEPT_DECISION, candidate_id=child.id,
@@ -3426,7 +3640,6 @@ def _run_evolution_impl(
                         child, config, "train", eval_cache
                     )
                     gating_result.candidate_id = child.id
-                    _last_eval_result = gating_result
                     # Single-task/no-example mode still charges on train eval.
                     # GEPA parity (MODERATE D — mutation audit C3):
                     # same strict-sum acceptance criterion as minibatch path.
@@ -3451,7 +3664,7 @@ def _run_evolution_impl(
                             retained=retain_rejected,
                         )
                         _record_sibling(
-                            _parent.id, child, gating_result, accepted=False
+                            _parent.id, child, gating_result.aggregate_score(), accepted=False
                         )
                         print_warning(
                             f"Acceptance: {child.id} does not improve "
@@ -3472,157 +3685,6 @@ def _run_evolution_impl(
                     judgement=_judgement,
                     gating_result=gating_result,
                     subsample_ids=_subsample_ids,
-                )
-
-            def _apply_proposal(gated: GatedProposal) -> None:
-                """Promote one gated proposal to full validation and the frontier."""
-                nonlocal _last_eval_result
-                nonlocal merges_due, last_iter_found_new_program, mutations_accepted
-
-                wr = gated.proposal
-                child = gated.child
-                _parent, _parent_frontier_result, _subsample_ids, _new_id = wr.presample_ctx
-
-                # --- Staged val gate ------------------------------------------
-                # UNCHANGED from previous architecture — runs sequentially after gating.
-                use_val_stage_gate = _has_example_scores(
-                    _parent_frontier_result, stage_val_example_ids
-                )
-                stage_result: EvalResult | None = None
-                if stage_val_example_ids and use_val_stage_gate:
-                    set_phase(HelixPhase.VAL_EVALUATION)
-                    stage_result, _n = _cached_evaluate_batch(
-                        child, list(stage_val_example_ids), None,
-                        config, "val", project_root, evaluation_phase="val_stage",
-                    )
-                    stage_result.candidate_id = child.id
-                    _last_eval_result = stage_result
-                    budget_api.charge_evaluation(
-                        state, num_actual_examples=_n, candidate_id=child.id,
-                        split="val", source="mutation_val_stage",
-                    )
-
-                    _stage_before = _scores_for_example_ids(
-                        _parent_frontier_result
-                        or EvalResult(
-                            candidate_id="", scores={}, asi={}, instance_scores={}
-                        ),
-                        stage_val_example_ids,
-                    )
-                    _stage_after = _scores_for_example_ids(stage_result, stage_val_example_ids)
-                    if not judge_acceptance(
-                        acceptance, _stage_before, _stage_after
-                    ).accepted:
-                        _save_attempt_result(
-                            base_dir, stage_result,
-                            status="rejected", reason="val_stage",
-                            parent_id=_parent.id, generation=gen,
-                            stage="val_stage", example_ids=list(stage_val_example_ids),
-                            retained=retain_rejected,
-                        )
-                        _record_sibling(
-                            _parent.id, child, gated.gating_result, accepted=False
-                        )
-                        TRACE.emit(
-                            EventType.ACCEPT_DECISION, candidate_id=child.id,
-                            decision="reject_stage", example_ids=list(stage_val_example_ids),
-                            score=float(sum(_stage_after)),
-                        )
-                        print_warning(
-                            f"Val stage: {child.id} rejected on first "
-                            f"{len(stage_val_example_ids)} val ids "
-                            f"(sum {sum(_stage_after):.4f} vs parent "
-                            f"{sum(_stage_before):.4f}) "
-                            f"-- {_rejected_suffix(retain_rejected)}."
-                        )
-                        _discard_rejected(
-                            child,
-                            label="val-stage-rejected candidate",
-                            retain=retain_rejected,
-                        )
-                        del candidates[child.id]
-                        return
-
-                    TRACE.emit(
-                        EventType.ACCEPT_DECISION, candidate_id=child.id,
-                        decision="accept_stage", example_ids=list(stage_val_example_ids),
-                        score=float(sum(_stage_after)),
-                    )
-                    print_info(
-                        f"Val stage: {child.id} passed on first {len(stage_val_example_ids)} "
-                        f"val ids (sum {sum(_stage_after):.4f} vs parent "
-                        f"{sum(_stage_before):.4f}); promoting to full val."
-                    )
-
-                # --- Val evaluation -------------------------------------------
-                set_phase(HelixPhase.VAL_EVALUATION)
-                if stage_result is not None:
-                    stage_ids = list(stage_val_example_ids)
-                    stage_id_set = set(stage_ids)
-                    tail_ids = [eid for eid in full_val_example_ids if eid not in stage_id_set]
-                    if not tail_ids:
-                        val_result = stage_result
-                    else:
-                        tail_result, tail_evals = _cached_evaluate_batch(
-                            child, tail_ids, None, config, "val", project_root,
-                        )
-                        budget_api.charge_evaluation(
-                            state, num_actual_examples=tail_evals, candidate_id=child.id,
-                            split="val", source="mutation_full_val_batch",
-                        )
-                        val_result = _merge_partitioned_evaluations(
-                            child, list(full_val_example_ids), stage_result, stage_ids,
-                            tail_result, tail_ids,
-                        )
-                else:
-                    val_result = _run_full_val_eval(
-                        child,
-                        state,
-                        full_val_example_ids=full_val_example_ids,
-                        minibatch_cache=minibatch_cache,
-                        eval_cache=eval_cache,
-                        config=config,
-                        project_root=project_root,
-                        source_batch="mutation_full_val_batch",
-                        source_single="mutation_full_val",
-                    )
-                _last_eval_result = val_result
-
-                # --- Update frontier ------------------------------------------
-                set_phase(HelixPhase.PARETO_UPDATE)
-                _save_evaluation(base_dir, val_result)
-                _record_sibling(_parent.id, child, gated.gating_result, accepted=True)
-                frontier.add(child, val_result)
-                decision(child.id, accepted=True, reason="mutation")
-                _sync_frontier_state()
-                state.instance_scores[child.id] = val_result.instance_scores
-                # GEPA parity (rng-state-persist audit C/§3): record per-program
-                # discovery budget at the moment the child enters the frontier.
-                # Mirrors GEPA's ``update_state_with_new_program``
-                # (``core/state.py``).
-                budget_api.record_discovery_budget(state, child.id)
-                # Saved at once: state.json, not evaluations/, is what a
-                # resume trusts, and the batch may still validate other
-                # children before its next save.
-                _save_state(state)
-                TRACE.emit(
-                    EventType.FRONTIER_UPDATE,
-                    candidate_id=child.id,
-                    score=val_result.aggregate_score(),
-                )
-                # GEPA parity (Fix 7): accepting a new program increments merges_due.
-                if (
-                    config.evolution.merge_enabled
-                    and state.total_merge_invocations
-                    < config.evolution.max_merge_invocations
-                ):
-                    merges_due += 1
-                last_iter_found_new_program = True
-
-                mutations_accepted += 1
-                live.update(
-                    mutations_attempted=mutations_attempted,
-                    mutations_accepted=mutations_accepted,
                 )
 
             def _discard_gated_child(
@@ -3653,7 +3715,7 @@ def _run_evolution_impl(
                 _record_sibling(
                     _discard_parent.id,
                     gated.child,
-                    gated.gating_result,
+                    gated.gating_result.aggregate_score(),
                     accepted=False,
                 )
                 TRACE.emit(
@@ -3707,71 +3769,68 @@ def _run_evolution_impl(
                 _seen_child_keys[key] = gated.child.id
                 return False
 
-            # ---- Step 3 driver -------------------------------------------
-            # ``all_improvements`` promotes every proposal that clears the
-            # gate, so it never needs to see the batch as a whole and keeps
-            # gating and applying each proposal before moving to the next —
-            # the interleaving this loop had before selection existed.
-            #
-            # The other two strategies rank proposals against each other, so
-            # they must gate the whole batch first and only then apply the
-            # winners.  That reordering is the reason for the split, and it
-            # is confined to the configurations that opted into it.
-            #
-            # Neither checks the budget: a batch admitted below the cap
-            # drains — every gated winner is validated — and the run stops
-            # after it (GEPA checks its stop condition only between
-            # iterations, too).  ``_batch_budget_guard`` bounds the overshoot.
+            # Select and deduplicate in the existing promotion order before
+            # checkpointing admissions to validation as a batch.
             _selection = config.evolution.proposal_selection
-            if _selection == "all_improvements":
-                for _p_idx, wr in enumerate(worker_results):
-                    _gated = _gate_proposal(_p_idx, wr)
-                    if _gated is None:
-                        continue
-                    if _drop_duplicate_child(_gated):
-                        continue
-                    _apply_proposal(_gated)
-            else:
-                _gated_batch: list[GatedProposal] = []
-                for _p_idx, wr in enumerate(worker_results):
-                    _gated = _gate_proposal(_p_idx, wr)
-                    if _gated is not None:
-                        _gated_batch.append(_gated)
+            _gated_batch: list[GatedProposal] = []
+            for _p_idx, wr in enumerate(worker_results):
+                _gated = _gate_proposal(_p_idx, wr)
+                if _gated is not None:
+                    _gated_batch.append(_gated)
+            _selected = select_proposals(
+                _gated_batch, strategy=_selection, top_k=config.evolution.proposal_top_k,
+            )
+            _selected_orders = {g.order for g in _selected}
+            for _g in _gated_batch:
+                if _g.order not in _selected_orders:
+                    print_info(
+                        f"Selection ({_selection}): {_g.child.id} cleared "
+                        f"the gate (improvement {_g.improvement:+.4f}) but "
+                        f"was not selected -- removing."
+                    )
+                    _discard_gated_child(
+                        _g,
+                        label="unselected proposal candidate",
+                        reason="proposal_selection",
+                        decision="reject_selection",
+                    )
+            _selected = [_g for _g in _selected if not _drop_duplicate_child(_g)]
 
-                _selected = select_proposals(
-                    _gated_batch,
-                    strategy=_selection,
-                    top_k=config.evolution.proposal_top_k,
-                )
-                _selected_orders = {g.order for g in _selected}
-                # Everything gated but not selected is discarded here, in
-                # sampled order, before any of the winners are applied —
-                # so the frontier never briefly contains a child that
-                # selection already ruled out.
-                for _g in _gated_batch:
-                    if _g.order not in _selected_orders:
-                        print_info(
-                            f"Selection ({_selection}): {_g.child.id} cleared "
-                            f"the gate (improvement {_g.improvement:+.4f}) but "
-                            f"was not selected -- removing."
-                        )
-                        _discard_gated_child(
-                            _g,
-                            label="unselected proposal candidate",
-                            reason="proposal_selection",
-                            decision="reject_selection",
-                        )
-                for _g in _selected:
-                    if _drop_duplicate_child(_g):
-                        continue
-                    _apply_proposal(_g)
-
-            # Write skip records for this generation (GEPA parity — single JSON list)
             if _gen_skip_records:
                 _save_skip_record(base_dir, generation=gen, records=_gen_skip_records)
+            for _g in _selected:
+                parent, _, ids, _ = _g.proposal.presample_ctx
+                child_sha = _worktree_head(Path(_g.child.worktree_path))
+                # Hash the parent's scores as the frontier holds them now, which
+                # is what resume rebuilds and compares, not the planning snapshot.
+                parent_hash = _validation_parent_hash(parent, frontier.get_result(parent.id))
+                if child_sha is None or parent_hash is None:
+                    continue
+                sample = {"ids": ids, "parent_scores": _g.judgement.before,
+                          "child_scores": _g.judgement.after}
+                state.pending_validation[_g.child.id] = {
+                    "receipt": {
+                        "child_sha": child_sha,
+                        "parent_id": parent.id,
+                        "parent_hash": parent_hash,
+                        "sample": sample,
+                        "sample_hash": _validation_hash(sample),
+                        "context_hash": validation_context_hash,
+                        "summary": _g.child.summary,
+                        "train_score": _g.gating_result.aggregate_score(),
+                    },
+                    "results": {},
+                }
+            if state.pending_validation:
+                _save_state(state)
+            for _g in _selected:
+                _apply_proposal(
+                    _g.child, _g.proposal.presample_ctx[0].id, _g.gating_result.aggregate_score(),
+                )
 
             # The batch has drained: save it, then check that what it spent
             # fits the bound it was admitted with.
+            state.completed_generation = gen
             _save_state(state)
             budget_api.enforce_batch_budget_guard(state, _batch_budget_guard)
 

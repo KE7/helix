@@ -137,7 +137,8 @@ it finished. Each operation is a *span* with a `start` and an `end` record:
   or `merge_failed`). A mutation's record includes the usage of its change
   summary call, and the generated seed counts as generation 0. The records
   keep every charge, so after `helix resume` they can exceed the totals in
-  `state.json`, which lose the charges of an interrupted generation. GEPA
+  `state.json`, which lose the charges of a generation that resume runs
+  again. GEPA
   keeps only running totals of the reflection LM's cost and tokens
   (`gepa.lm.TrackingLM`, read by `MaxReflectionCostStopper`) and writes no
   per-call or per-candidate record.

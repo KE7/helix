@@ -52,7 +52,7 @@ Meta-Harness ([Lee et al., 2026](https://arxiv.org/abs/2603.28052)) is concurren
 | 📊 | **Pareto frontier** | Instance-level Pareto selection across test cases — no single metric bottleneck |
 | ⚡ | **Parallel evaluation** | Worktrees are isolated → parallel proposals via `ThreadPoolExecutor` (proposal concurrency bounded by `evolution.max_workers`) |
 | 🔀 | **Merge / crossover** | Combine two frontier candidates that excel on different instances |
-| 💾 | **State persistence & resume** | Crash-safe generation-granular resume with `helix resume` |
+| 💾 | **State persistence & resume** | `helix resume` preserves committed mutations admitted to validation and reuses finished stages |
 | 🚦 | **Gated mutations** | Train-set gating rejects regressions before Pareto evaluation |
 | 📋 | **Run log** | `helix log` lists every candidate in order: parent, outcome, score change, files changed and what the agent changed |
 

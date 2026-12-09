@@ -10,7 +10,7 @@ import time
 import warnings
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypedDict
 
 from helix.population import FrontierType
 from helix.sibling_history import normalize_history
@@ -23,7 +23,27 @@ from helix.sibling_history import normalize_history
 # ``state.json``; subsequent bumps mark explicit JSON-native schema
 # additions (the unversioned predecessor is treated as v0; ``load_state``
 # migrates by default-filling missing fields).
-SCHEMA_VERSION: int = 3
+SCHEMA_VERSION: int = 4
+
+
+class ValidationReceipt(TypedDict):
+    """Immutable inputs to validation for one selected, committed mutation."""
+
+    child_sha: str
+    parent_id: str
+    parent_hash: str
+    sample: dict[str, Any]
+    sample_hash: str
+    context_hash: str
+    summary: str | None
+    train_score: float
+
+
+class ValidationCheckpoint(TypedDict):
+    """A receipt and the validation results completed since admission."""
+
+    receipt: ValidationReceipt
+    results: dict[str, dict[str, Any]]
 
 
 @dataclass
@@ -141,6 +161,13 @@ class EvolutionState:
     # Bumped when the serialized schema changes; ``load_state`` migrates
     # older payloads by supplying defaults for any missing fields.
     schema_version: int = SCHEMA_VERSION
+    # While validation is pending, generation is the active generation.
+    completed_generation: int | None = None
+    pending_validation: dict[str, ValidationCheckpoint] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if self.completed_generation is None:
+            self.completed_generation = self.generation
 
 
 _STATE_FILENAME = "state.json"
@@ -174,6 +201,8 @@ def save_state(state: EvolutionState, base_dir: Path) -> None:
         # triggers the migration branch in ``load_state``.
         "schema_version": SCHEMA_VERSION,
         "generation": state.generation,
+        "completed_generation": state.completed_generation,
+        "pending_validation": state.pending_validation,
         "frontier": state.frontier,
         "instance_scores": state.instance_scores,
         "budget": asdict(state.budget),
@@ -269,6 +298,8 @@ def load_state(base_dir: Path) -> EvolutionState | None:
         # the shape is re-derived rather than trusted.
         sibling_history=normalize_history(data.get("sibling_history")),
         schema_version=SCHEMA_VERSION,
+        completed_generation=data.get("completed_generation"),
+        pending_validation=data.get("pending_validation", {}),
     )
 
 

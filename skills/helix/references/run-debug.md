@@ -197,7 +197,9 @@ helix resume
 ```
 
 Resume loads `.helix/state.json`, existing candidate worktrees, and cached
-evaluations. If config changed, check `.helix/config.toml` and current
+evaluations. A child that passed its minibatch gate and was in validation
+when the run stopped continues at its first unfinished validation stage; any
+other interrupted generation runs again. If config changed, check `.helix/config.toml` and current
 `helix.toml`; HELIX may preserve persisted frontier dimensionality for display
 stability.
 
