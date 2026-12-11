@@ -68,3 +68,23 @@ rejected before evaluation. The diffs in a merge prompt leave out protected
 files and `[sandbox].omit_from_agent` paths, so a protected file that a
 candidate's history holds (for example after HELIX refreshed it) never reaches
 the merge agent.
+
+### Leaks through feedback
+
+Protected files stop the agent from editing the scorer, but not from reading
+answers in the scorer's feedback. HELIX shows the agent feedback from train
+evaluations only, never validation results: `side_info`, `helix.log()` notes,
+and stdout and stderr when the evaluator fails or emits neither. It cannot
+check what that text reveals. When train and validation instances draw from a
+shared pool of items, feedback on a train instance can name items that a
+validation instance also scores. Reporting such an item's label, score or rank
+gives the agent part of the validation answer key; a rank can be turned back
+into a label through data the agent already holds. Build train and validation
+instances from disjoint items, or take per-item feedback only from items that
+no validation instance scores.
+
+The [auto-evolved kits paper](https://arxiv.org/abs/2612.13014) (Section 4.1)
+does this for its TF Bind kit. Each instance fits a program on sequences from
+a train pool and scores it on sequences from a separate val pool. The
+sequences its feedback names, with the ranks the program gave them, come from
+a split inside the fit set, never from the scored sequences.

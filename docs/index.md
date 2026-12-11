@@ -40,6 +40,8 @@ One HELIX mutation by Claude Sonnet 5.5 rewrote a Franka Panda solver package on
 | **0.064 → 1.0** | ManiSkill push, pick and stack: one Claude Sonnet 5.5 mutation (40 s of agent time, $0.14) solves all 141 trials, including 90 held out. [Write-up](experiments/maniskill-pick-place.md) |
 | **99.0%** | [RHO](https://rho-robotics.github.io/) on Robosuite: HELIX-evolved robot-policy repositories reach 99.0% single-turn success (693/700), against CaP-Agent0's 68.29% with multi-turn correction. |
 | **12.2× faster** | RHO's evolved repositories run as fixed code with no LLM calls in the control loop: 9.31 s per trial, against CaP-Agent0's 113.6 s. |
+| **0.912** | [Auto-evolved kits](https://arxiv.org/abs/2612.13014) on TF Bind 8: an agent with a HELIX-evolved kit reaches a median normalized binding score of 0.912, against 0.873 for N2CE, the best published method, at $0.46 per search run. |
+| **5 of 10** | With a HELIX-evolved ASO kit, an agent designs Tofersen, an FDA-approved ALS drug, exactly in 5 of 10 trials without being told the gene's name or that the drug exists. |
 
 ## How it works
 

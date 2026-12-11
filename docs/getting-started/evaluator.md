@@ -104,6 +104,9 @@ human-readable notes that are not tied to one example, evaluators may call
 captures these notes through `HELIX_ASI_LOG`, not stdout, and renders them as
 Evaluator Notes in mutation prompts.
 
+Feedback must not name items that validation instances also score; see
+[Leaks through feedback](../guides/datasets.md#leaks-through-feedback).
+
 Raw `HELIX_RESULT=...` JSON is only consumed by HELIX as a machine protocol and
 is not shown to mutators. Evaluator stdout/stderr remain stored for debugging,
 but successful mutation prompts omit them when structured diagnostics or
