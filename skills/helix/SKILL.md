@@ -71,7 +71,10 @@ When `[sandbox].enabled = true`, also set `[sandbox].evaluator = true` so
 evaluation runs through the sidecar instead of on the host. The agent container
 should never receive evaluator source, evaluator secrets, `helix.toml`, `.env*`,
 `.git`, or HELIX state. It should receive feedback only through parsed
-`HELIX_RESULT` scores and side information.
+`HELIX_RESULT` scores and side information. That side information must not
+name items, with their labels, scores or ranks, that validation instances also
+score: the agent could recover held-out answers from it. Build train and
+validation instances from disjoint items.
 
 Do not put evaluator endpoints, credentials, goldens, answer keys, or private
 benchmark details in `agent.background`, candidate files, or mutation prompts.

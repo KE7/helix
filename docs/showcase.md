@@ -20,6 +20,21 @@ RHO uses HELIX to evolve multi-file robot-policy repositories in simulation, the
 
 [Paper](https://arxiv.org/abs/2606.16458) · [Project page](https://rho-robotics.github.io/)
 
+### Auto-evolved kits: state of the art on TF Bind 8 and a rediscovered ALS drug
+
+*Auto-Evolved Kits for Nucleic Acid Design.* Kohli, Dave, Sodhi, Agrawal, Sankhe, Elmaaroufi, Fu and Zaharia. arXiv preprint, 2026.
+
+A kit is a library of code that an LLM evolves to help an agent solve a task. The paper uses HELIX to evolve the kits for DNA transcription-factor binding and antisense oligonucleotide (ASO) design, because HELIX evolves multi-file repositories and candidates for both tasks are quick to evaluate. GEPA evolves the third kit, for inverse RNA folding.
+
+**Key results** (from the [paper](https://arxiv.org/abs/2612.13014)):
+
+- TF Bind 8: an agent with the HELIX-evolved kit reaches a median normalized binding score of 0.912, against 0.873 for N2CE, the best published method, at $0.46 per search run.
+- ASO potency: the HELIX-evolved predictor reaches a median per-screen Spearman of 0.5514 on held-out genes, against 0.4454 for the strongest OligoGym baseline and 0.4438 for OligoAI.
+- ASO design: given the kit, the agent proposes Tofersen, an FDA-approved ASO for ALS, exactly in 5 of 10 trials without being told the gene's name or that the drug exists, at $1.70 per trial.
+- The paper's kits cost about $20–80 in tokens each and took less than a day to evolve.
+
+[Paper](https://arxiv.org/abs/2612.13014) · [Code](https://github.com/apsk14/autokit)
+
 ## Examples
 
 ### ManiSkill pick and place: 0.064 → 1.0 in one mutation

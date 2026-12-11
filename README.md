@@ -58,12 +58,15 @@ Unlike a single coding-agent session, HELIX keeps going: it runs many attempts a
 | **0.064 → 1.0** | ManiSkill push, pick and stack: one Claude Sonnet 5.5 mutation (40 s of agent time, $0.14) solves all 141 trials, including 90 held out. [Write-up](https://ke7.github.io/helix/experiments/maniskill-pick-place.html) |
 | **99.0%** | [RHO](https://rho-robotics.github.io/) on Robosuite: HELIX-evolved robot-policy repositories reach 99.0% single-turn success (693/700), against CaP-Agent0's 68.29% with multi-turn correction. |
 | **12.2× faster** | RHO's evolved repositories run as fixed code with no LLM calls in the control loop: 9.31 s per trial, against CaP-Agent0's 113.6 s. |
+| **0.912** | [Auto-evolved kits](https://arxiv.org/abs/2612.13014) on TF Bind 8: an agent with a HELIX-evolved kit reaches a median normalized binding score of 0.912, against 0.873 for N2CE, the best published method, at $0.46 per search run. |
+| **5 of 10** | With a HELIX-evolved ASO kit, an agent designs Tofersen, an FDA-approved ALS drug, exactly in 5 of 10 trials without being told the gene's name or that the drug exists. |
 
 ## Built with HELIX
 
 | Paper | Venue | How HELIX is used | Links |
 |---|---|---|---|
 | **RHO: Your Coding Agent is Secretly a Roboticist** | [Sim2Real2Field Workshop @ CoRL 2026](https://sim2real2field-corl26.github.io/) · [Lifelong Agents Workshop @ COLM 2026](https://lifelongagent.github.io/) | HELIX evolves multi-file robot-policy repositories in simulation; the result ships as fixed code | [Paper](https://arxiv.org/abs/2606.16458) · [Project page](https://rho-robotics.github.io/) |
+| **Auto-Evolved Kits for Nucleic Acid Design** | arXiv preprint | HELIX evolves the multi-file kits for DNA transcription-factor binding and antisense oligonucleotide (ASO) design; an agent then designs sequences with the kit | [Paper](https://arxiv.org/abs/2612.13014) · [Code](https://github.com/apsk14/autokit) |
 
 Using HELIX in a paper or project? Open a pull request to add it here.
 
